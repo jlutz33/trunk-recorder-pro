@@ -84,6 +84,8 @@ export function reasonText(c: CallView): string {
       return "out of range";
     case "no_recorder":
       return "no free recorder";
+    case "no_decoder":
+      return "no decoder";
     case "unknown_tg":
       return "not in file";
     case "ignored":
@@ -217,7 +219,7 @@ export function Log({ s, system }: { s: AppState; system: string }) {
   const [open, setOpen] = useState(false);
   useTopic(open ? "log" : null);
   const mine = s.log.filter((l) => l.system === system);
-  const lines = show === "all" ? mine : mine.filter((l) => /grant|update|control|patch|status|sysid|adjacent|error|note|alias|plugin|duplicate/.test(l.kind));
+  const lines = show === "all" ? mine : mine.filter((l) => /grant|update|release|control|patch|status|sysid|adjacent|error|note|alias|plugin|duplicate/.test(l.kind));
   return (
     <details className="panel log" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary className="panel-head">

@@ -109,6 +109,7 @@ pub fn describe(c: &Candidate) -> String {
         Kind::P25 => "P25, no control messages".to_string(),
         Kind::SmartNet => "SmartNet control channel".to_string(),
         Kind::Edacs => "EDACS control channel".to_string(),
+        Kind::Tetra => "TETRA".to_string(),
         Kind::DmrControl => c.dmr.and_then(|d| d.variant).map_or("DMR trunking".to_string(), |v| v.name().to_string()),
         Kind::Dmr => "DMR".to_string(),
         Kind::NxdnControl => "NXDN control channel".to_string(),
@@ -146,9 +147,10 @@ fn decodes_as(ty: &str, c: &Candidate) -> bool {
         "p25" => c.kind == Kind::Control,
         "smartnet" => c.kind == Kind::SmartNet,
         "edacs" => c.kind == Kind::Edacs,
+        "tetra" => c.kind == Kind::Tetra,
         "dmr" => matches!(c.kind, Kind::Dmr | Kind::DmrControl),
         "nxdn" => c.kind == Kind::NxdnControl,
-        _ => matches!(c.kind, Kind::Control | Kind::SmartNet | Kind::Edacs | Kind::DmrControl | Kind::NxdnControl),
+        _ => matches!(c.kind, Kind::Control | Kind::SmartNet | Kind::Edacs | Kind::DmrControl | Kind::NxdnControl | Kind::Tetra),
     }
 }
 
@@ -158,7 +160,7 @@ pub fn quality(ty: &str, c: &Candidate) -> Quality {
         return Quality::Poor;
     }
     let (g, b) = (c.good, c.bad);
-    let share = if g + b > 0 && matches!(c.kind, Kind::Control | Kind::P25 | Kind::SmartNet | Kind::Edacs) { g as f64 / (g + b) as f64 } else { 1.0 };
+    let share = if g + b > 0 && matches!(c.kind, Kind::Control | Kind::P25 | Kind::SmartNet | Kind::Edacs | Kind::Tetra) { g as f64 / (g + b) as f64 } else { 1.0 };
     if share < 0.5 {
         Quality::Poor
     } else if !decodes_as(ty, c) || share < 0.9 || c.snr_db < GOOD_DB {
@@ -173,7 +175,7 @@ fn fields(ty: &str) -> &'static [IdField] {
     match ty {
         "p25" => &[IdField::Nac, IdField::Wacn, IdField::SysId, IdField::Rfss, IdField::Site],
         "smartnet" | "nxdn" => &[IdField::SysId, IdField::Site],
-        "edacs" => &[IdField::Site],
+        "edacs" | "tetra" => &[IdField::Site],
         _ => &[],
     }
 }
@@ -277,6 +279,7 @@ mod tests {
             identity: Identity::default(),
             dmr: None,
             nxdn: None,
+            main_hz: None,
             target: Some(target),
             up: Some(1.0),
         };

@@ -40,6 +40,8 @@ pub enum Voice {
     Am,
     /// EDACS ProVoice (9600 baud 2FSK, IMBE 7100).
     ProVoice,
+    /// TETRA on slot `slot` (0–3): ACELP.
+    Tetra { slot: u8 },
 }
 
 impl Voice {
@@ -53,14 +55,23 @@ impl Voice {
             Voice::Fm => VoiceKind::Analog,
             Voice::Am => VoiceKind::Am,
             Voice::ProVoice => VoiceKind::ProVoice,
+            Voice::Tetra { .. } => VoiceKind::Tetra,
         }
     }
 
-    /// Its slot (0 / 1) on a two-slot channel: P25 Phase 2 or DMR.
+    /// Its slot on a channel of several: P25 Phase 2 or DMR (0 / 1), TETRA (0–3).
     pub fn slot(self) -> Option<u8> {
         match self {
-            Voice::P25Tdma { slot } | Voice::Dmr { slot, .. } => Some(slot),
+            Voice::P25Tdma { slot } | Voice::Dmr { slot, .. } | Voice::Tetra { slot } => Some(slot),
             _ => None,
+        }
+    }
+
+    /// Its slot as its system numbers it, to show: TETRA's from 1, the others as [`Voice::slot`].
+    pub fn slot_shown(self) -> Option<u8> {
+        match self {
+            Voice::Tetra { slot } => Some(slot + 1),
+            v => v.slot(),
         }
     }
 
@@ -87,7 +98,7 @@ impl Voice {
     }
 
     /// Its name in the call JSON's `voice_mode`: a conventional row's `mode`
-    /// (`p25`, `dmr`, `nxdn48`, `nxdn96`, `fm`, `am`), `p25_phase2` or `provoice`.
+    /// (`p25`, `dmr`, `nxdn48`, `nxdn96`, `fm`, `am`), `p25_phase2`, `provoice` or `tetra`.
     pub fn mode_name(self) -> &'static str {
         match self {
             Voice::P25 => "p25",
@@ -97,6 +108,7 @@ impl Voice {
             Voice::Fm => "fm",
             Voice::Am => "am",
             Voice::ProVoice => "provoice",
+            Voice::Tetra { .. } => "tetra",
         }
     }
 
@@ -106,6 +118,7 @@ impl Voice {
         match self {
             Voice::P25 | Voice::ProVoice => Some(Codec::Imbe),
             Voice::P25Tdma { .. } | Voice::Dmr { .. } | Voice::Nxdn(_) => Some(Codec::Ambe),
+            Voice::Tetra { .. } => Some(Codec::Acelp),
             Voice::Fm | Voice::Am => None,
         }
     }
@@ -162,10 +175,12 @@ pub enum Reason {
     /// Its grants named a channel never turned into a frequency (no channel
     /// table for its band): never a call, only counted ([`super::tally::CopyTally`]).
     NoFrequency,
+    /// The codec its voice needs isn't set up (TETRA's, without its tables).
+    NoDecoder,
 }
 
 impl Reason {
-    pub const ALL: [Reason; 6] = [Reason::Ignored, Reason::UnknownTg, Reason::Encrypted, Reason::NoSource, Reason::NoRecorder, Reason::NoFrequency];
+    pub const ALL: [Reason; 7] = [Reason::Ignored, Reason::UnknownTg, Reason::Encrypted, Reason::NoSource, Reason::NoRecorder, Reason::NoFrequency, Reason::NoDecoder];
 
     /// As calls carry it (Trunk Recorder's words).
     pub fn as_str(self) -> &'static str {
@@ -176,6 +191,7 @@ impl Reason {
             Reason::NoSource => "no_source",
             Reason::NoRecorder => "no_recorder",
             Reason::NoFrequency => "no_frequency",
+            Reason::NoDecoder => "no_decoder",
         }
     }
 
@@ -188,6 +204,7 @@ impl Reason {
             Reason::NoSource => "noSource",
             Reason::NoRecorder => "noRecorder",
             Reason::NoFrequency => "noFrequency",
+            Reason::NoDecoder => "noDecoder",
         }
     }
 }

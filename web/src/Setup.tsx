@@ -108,7 +108,7 @@ import { ManageData, RemoveSystem } from "./DataTools.tsx";
 import { confirmed } from "./asking.ts";
 import { FolderCheck } from "./FolderCheck.tsx";
 import { AccessSection } from "./Access.tsx";
-import { BiasT, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
+import { BiasT, CopyButton, DraftInput, Field, FileInput, NumberInput, ReleaseSlider, TextInput, Toggle } from "./inputs.tsx";
 import { asTyped, cleanShortName, lcnTable, mhz, mhzList, msps } from "./fieldText.ts";
 import { SourceSuggestion, SourcesAdvice, useSourceAdvice } from "./sourceAdvice.tsx";
 import { openTodos, waiting, type Waiting } from "./todo.ts";
@@ -2612,7 +2612,7 @@ function SmartnetFields(props: { site: Site; edit: (fn: (x: Site) => void) => vo
   );
 }
 
-const SYSTEM_TYPES: Record<System["type"], string> = { p25: "P25", smartnet: "SmartNet / SmartZone", dmr: "DMR (trunked)", nxdn: "NXDN (trunked)", edacs: "EDACS (analog / ProVoice)", ltr: "LTR / LTR-Net / Passport" };
+const SYSTEM_TYPES: Record<System["type"], string> = { p25: "P25", smartnet: "SmartNet / SmartZone", dmr: "DMR (trunked)", nxdn: "NXDN (trunked)", edacs: "EDACS (analog / ProVoice)", ltr: "LTR / LTR-Net / Passport", tetra: "TETRA" };
 
 /** A system's own settings, as a confirm names them: making two systems one keeps the first's (plugin settings: see
  * [`joinPluginSettings`]). */
@@ -2822,7 +2822,7 @@ function SiteCard(props: { c: Config; i: number; k: number; onRemoveSystem: () =
               This site only, not a neighbour · empty: any{" "}
               <Info>
                 Follow only a control channel announcing this site.{" "}
-                {sys.type === "edacs" ? "The site number as the control channel says it." : sys.type === "smartnet" || sys.type === "nxdn" ? "System ID in hex." : "NAC, WACN and System ID in hex."}
+                {sys.type === "tetra" ? "Its location area, in decimal." : sys.type === "edacs" ? "The site number as the control channel says it." : sys.type === "smartnet" || sys.type === "nxdn" ? "System ID in hex." : "NAC, WACN and System ID in hex."}
               </Info>
             </p>
             <div className="id-grid">
@@ -2875,6 +2875,40 @@ function FccLicensesGroup(props: { target: FccTarget; fcc: FccLicenses | undefin
 function checkSites(sys: System): void {
   const why = findOnAir(lookForSystem(sys));
   if (why) setNotice(`${why} Find my system, below, is looking for ${sys.shortName}'s sites when you scan.`);
+}
+
+/** Where ETSI's EN 300 395-2 archive is published. */
+const ETSI_CODEC_URL = "https://www.etsi.org/deliver/etsi_en/300300_300399/30039502/";
+
+/** A TETRA system's speech codec: found, or what to do (calls are followed either way). */
+function TetraCodec() {
+  const codec = useSelect((x) => x.host?.platform.tetraCodec ?? null, (a, b) => a?.found === b?.found && a?.folder === b?.folder && a?.problem === b?.problem);
+  if (!codec) return null;
+  return (
+    <div className="field wide" id="need-tetra-codec">
+      <span className="field-label">Speech codec</span>
+      {codec.found ? (
+        <span className="tone-ok small">Found: ETSI's tables, in {codec.folder}</span>
+      ) : (
+        <>
+          <span className="warn-text small">Not set up: TETRA calls are followed, but not recorded.</span>
+          <span className="field-hint">
+            The codec needs two tables from ETSI's EN 300 395-2 archive, which don't come with the app.{" "}
+            On{" "}
+            <a href={ETSI_CODEC_URL} target="_blank" rel="noreferrer">
+              ETSI's page for it
+            </a>
+            , open <b>V1.3.3</b> and download <code>en_30039502v010303p0.zip</code> (the version tested). Put the .zip, as it
+            is, in this folder; it's found within 30 seconds, and used from the next Start:
+          </span>
+          <span className="row">
+            <code>{codec.folder}</code> <CopyButton text={codec.folder} />
+          </span>
+          {codec.problem && <span className="field-hint muted">{codec.problem}</span>}
+        </>
+      )}
+    </div>
+  );
 }
 
 export function SystemCard(props: { c: Config; i: number }) {
@@ -3029,6 +3063,7 @@ export function SystemCard(props: { c: Config; i: number }) {
             ))}
           </select>
         </Field>
+        {sys.type === "tetra" && <TetraCodec />}
         {sys.type === "smartnet" && (
           <Field label="Default voice" hint="Unknown talkgroups, until granted">
             <select value={sys.defaultMode ?? "digital"} onChange={(e) => edit((x) => void (e.target.value === "analog" ? (x.defaultMode = "analog") : delete x.defaultMode))}>

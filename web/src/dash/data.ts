@@ -27,7 +27,7 @@ export const K = {
 export const scoped = (scopes: string[], name: string) => scopes.map((k) => `${k}/${name}`);
 
 /** The vocoders a site's or channel's frames are counted by (`voice/<codec>/…`). */
-export const CODECS = ["imbe", "ambe"];
+export const CODECS = ["imbe", "ambe", "acelp"];
 
 /** Voice series `name` (`frames`, `bad`, `errors`) of every codec under `scopes`. */
 export const voiceKeys = (scopes: string[], name: string) => CODECS.flatMap((c) => scoped(scopes, `voice/${c}/${name}`));
@@ -79,7 +79,7 @@ export function recentAvg(key: string, sinceS: number): number | null {
 
 export interface DashSystem {
   name: string;
-  kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "conventional";
+  kind: "p25" | "smartnet" | "dmr" | "nxdn" | "edacs" | "ltr" | "tetra" | "conventional";
   /** The running system's status (trunked, once a control channel is open). */
   status: SystemStatus | null;
   /** Its sites being recorded (a conventional system: none). */
@@ -132,7 +132,7 @@ export function runningSites(systems: SystemStatus[]): RunningSite[] {
   return systems.flatMap((y) => y.sites.map((x) => ({ ...x, shortName: y.shortName, label: x.name === y.shortName ? y.shortName : `${y.shortName}/${x.name}` })));
 }
 
-export const KIND_LABEL: Record<DashSystem["kind"], string> = { p25: "P25", smartnet: "SmartNet", dmr: "DMR", nxdn: "NXDN", edacs: "EDACS", ltr: "LTR", conventional: "Conventional" };
+export const KIND_LABEL: Record<DashSystem["kind"], string> = { p25: "P25", smartnet: "SmartNet", dmr: "DMR", nxdn: "NXDN", edacs: "EDACS", ltr: "LTR", tetra: "TETRA", conventional: "Conventional" };
 
 export const running = (s: AppState) => isRecording(s.phase);
 
@@ -273,6 +273,7 @@ export function siteHealth(s: AppState, site: DashSite, usualRate?: Usual | null
   if (!st) return { level: "bad", why: "No control channel — is one in a source's band?" };
   if (st.source != null && s.sources.find((x) => x.index === st.source)?.released) return { level: "idle", why: RELEASED };
   if (st.mismatch) return { level: "bad", why: `Another system's control channel: ${st.mismatch}` };
+  if (st.controlElsewhereHz) return { level: "warn", why: `Its control channel, ${(st.controlElsewhereHz / 1e6).toFixed(4)} MHz, isn't received: no calls on this carrier — is it in a source's band?` };
   const locked = val(s, K.cc(site, "locked"));
   const rate = recentAvg(K.cc(site, "good"), 30);
   const bad = recentAvg(K.cc(site, "bad"), 60) ?? 0;

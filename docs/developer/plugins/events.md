@@ -238,7 +238,7 @@ Each frame:
 
 | Field | |
 |---|---|
-| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits) or `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits) |
+| `codec` | `imbe` (P25 Phase 1, ProVoice: 88 bits) or `ambe` (AMBE+2 half rate: P25 Phase 2, DMR, NXDN: 49 bits), or `acelp` (TETRA: 137 bits, 30 ms a frame) |
 | `bits` | The frame's information bits as hex, first bit first, the last byte padded with zeros. `VoiceFrame` has them as a list of 0s and 1s |
 | `errs` | The bit errors FEC corrected in the frame |
 | `e0` | IMBE: those in u0, the word carrying pitch. AMBE: 0 |
@@ -460,7 +460,7 @@ its sites' and channels'.
 |---|---|
 | `<site>/cc/{good,bad,airSym,syncLossSym}` | Control channel blocks decoded and lost; the symbols of air the good ones account for, and of time without frame sync (P25; `SiteScope::symbol_rate`) |
 | `<site>/cc/{locked,snr,phaseErr,signal,noise}` | Gauges: decoding (1/0), its level over the floor beside it, its symbols' phase error |
-| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency` |
+| `<site>/calls/{started,recorded}`, `<site>/calls/why/<reason>` | Each copy of a call, when it ends, by what finally became of it: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
 | `<site>/notSaved/why/<why>` | Calls recorded there and not kept: `silent`, `short`, `encrypted` |
 | `<site>/voice/<imbe\|ambe>/{frames,bad,errors}` | The vocoder frames of every copy recorded (saved or not), by codec |
 | `<channel>/{calls,voice}/…` | As for a site, with `calls/skipped`: transmissions no row took |

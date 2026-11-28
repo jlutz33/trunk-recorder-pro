@@ -1205,7 +1205,7 @@ default). The live values come in `stats` (and `host`); the history answers
 | `sys/<short>/calls`, `airMs`, `audioBytes`, `active`, `recording`, `notSaved`, `dup` | Calls ending a second, airtime (ms a second, counted while the calls are on the air), audio written, calls on the air and being recorded now, calls not saved, duplicate copies dropped (a second) |
 | `sys/<short>/notSaved/why/<why>` | Calls not saved a second, by why: `silent`, `short`, `encrypted`, `writeFailed`, `noData`; together, `notSaved` |
 | `<site>/calls/started`, `recorded`, `skipped` | Each copy of a call, where it was heard: started, recorded, skipped (a second) |
-| `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency` |
+| `<site>/calls/why/<reason>` | Calls not recorded a second, by why: `ignored`, `unknownTg`, `encrypted`, `noSource`, `noRecorder`, `noFrequency`, `noDecoder` |
 | `<site>/notSaved/why/<why>` | Calls recorded there and not saved a second, by why: `silent`, `short`, `encrypted` (a write that failed is counted by its system alone) |
 | `<site>/voice/<imbe\|ambe>/frames`, `bad`, `errors` | Voice frames decoded, frames lost, bit errors corrected (a second) |
 | `all/…`, `day/…`, `eng/…` | Every system together; this run's totals today; the decoder's load and recorders |

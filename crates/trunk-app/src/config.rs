@@ -1047,6 +1047,8 @@ choice! {
         Edacs = "edacs",
         /// LTR Standard, LTR-Net or Passport (analog voice; every repeater listed).
         Ltr = "ltr",
+        /// TETRA trunked mode (recorded with its speech codec's tables set up, else followed).
+        Tetra = "tetra",
     }
 }
 
@@ -1078,6 +1080,8 @@ impl SystemKind {
             SystemKind::Edacs => KindInfo { label: "EDACS", watched: true, site_lock: &["site"] },
             // (LTR Standard names no site; LTR-Net and Passport do.)
             SystemKind::Ltr => KindInfo { label: "LTR", watched: true, site_lock: &[] },
+            // (Its site is the cell's location area.)
+            SystemKind::Tetra => KindInfo { label: "TETRA", watched: false, site_lock: &["site"] },
         }
     }
 }
@@ -1219,6 +1223,10 @@ impl System {
         self.kind == SystemKind::Ltr
     }
 
+    pub fn is_tetra(&self) -> bool {
+        self.kind == SystemKind::Tetra
+    }
+
     /// The site-lock fields its control channels state ([`KindInfo::site_lock`]):
     /// its kind's, but none for NXDN Type-D (its repeaters are told apart by RAN).
     pub fn site_lock_fields(&self) -> &'static [&'static str] {
@@ -1342,6 +1350,8 @@ impl Site {
             Protocol::Edacs(self.edacs())
         } else if sys.is_ltr() {
             Protocol::Ltr(self.ltr())
+        } else if sys.is_tetra() {
+            Protocol::Tetra
         } else if let Some(sn) = sys.is_smartnet().then(|| self.smartnet(sys).ok()).flatten() {
             Protocol::SmartNet(sn)
         } else {

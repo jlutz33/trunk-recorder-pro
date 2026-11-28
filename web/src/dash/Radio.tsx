@@ -35,6 +35,7 @@ const REASONS: { k: string; label: string; color: string; hint: string; at?: str
   { k: "noRecorder", label: "No recorder", color: "var(--critical)", hint: "All recorders busy" },
   { k: "noSource", label: "Out of band", color: "var(--serious)", hint: "No source covers the frequency: which ones", at: OUT_OF_BAND },
   { k: "noFrequency", label: "No channel table", color: "var(--series-5)", hint: "Granted on a channel never turned into a frequency" },
+  { k: "noDecoder", label: "No decoder", color: "var(--series-3)", hint: "Its speech codec isn't set up (TETRA)" },
 ];
 
 /** A reason's series under one scope. */

@@ -57,7 +57,7 @@ pub struct Request {
 pub struct LookFor {
     pub freqs_hz: Vec<f64>,
     pub sites: Vec<Site>,
-    /// "p25", "smartnet", "edacs", "dmr", "nxdn"; None: not known (every receiver runs).
+    /// "p25", "smartnet", "edacs", "dmr", "nxdn", "tetra"; None: not known (every receiver runs).
     pub system_type: Option<String>,
     /// How long each frequency is listened to, s.
     pub listen_s: f64,
@@ -98,7 +98,7 @@ impl LookFor {
         if freqs_hz.is_empty() {
             return None;
         }
-        let system_type = v["type"].as_str().filter(|t| ["p25", "smartnet", "edacs", "dmr", "nxdn"].contains(t)).map(str::to_string);
+        let system_type = v["type"].as_str().filter(|t| ["p25", "smartnet", "edacs", "dmr", "nxdn", "tetra"].contains(t)).map(str::to_string);
         let listen_s = v["listenS"].as_f64().filter(|&s| s > 0.0).unwrap_or_else(|| default_listen_s(system_type.as_deref())).clamp(0.5, 600.0);
         Some(LookFor { freqs_hz, sites, system_type, listen_s })
     }
@@ -329,6 +329,7 @@ impl SurveySession {
                     "modulation": c.modulation, "identity": id(&c.identity),
                     "dmr": c.dmr.map(|d| json!({ "variant": d.variant.map(|v| v.name()), "colorCode": d.color_code })),
                     "nxdn": c.nxdn.map(|n| json!({ "rate": n.rate.name(), "ran": n.ran, "system": n.location.map(|l| l.0), "site": n.location.map(|l| l.1) })),
+                    "mainHz": c.main_hz.map(f64::round),
                     "targetHz": c.target, "up": c.up.map(|u| (u * 100.0).round() / 100.0),
                 })
             })

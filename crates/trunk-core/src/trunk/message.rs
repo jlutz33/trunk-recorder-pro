@@ -182,6 +182,8 @@ pub enum MessageType {
     Queued,
     /// A radio's emergency button (`source`, on `talkgroup`).
     EmergencyAlarm,
+    /// A call ended (`talkgroup` its group, or the radio it's to).
+    Release,
     /// The site's base station ID (`callsign`).
     BaseStationId,
     #[default]
@@ -230,6 +232,7 @@ impl MessageType {
             Deny => "deny",
             Queued => "queued",
             EmergencyAlarm => "emergency_alarm",
+            Release => "release",
             BaseStationId => "base_station_id",
             Unknown => "unknown",
         }
@@ -280,7 +283,8 @@ pub struct Message {
 
 /// A neighbouring site a control channel announces, by its address: P25's
 /// WACN, System ID, RFSS and site (another system's, for a neighbouring
-/// system); NXDN's system and site (WACN and RFSS 0).
+/// system); NXDN's system and site (WACN and RFSS 0); TETRA's network (its
+/// MNC, as `sys_id`) and location area, alike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjacentSite {
@@ -443,7 +447,7 @@ fn algid_name(algid: u8) -> String {
     }
 }
 
-fn mhz(hz: u64) -> String {
+pub(crate) fn mhz(hz: u64) -> String {
     if hz == 0 {
         "?".into()
     } else {

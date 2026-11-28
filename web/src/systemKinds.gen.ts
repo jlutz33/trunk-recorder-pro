@@ -9,6 +9,7 @@ export const SYSTEM_KINDS = {
   nxdn: { label: "NXDN", watched: true, siteLock: ["sysId", "site"] },
   edacs: { label: "EDACS", watched: true, siteLock: ["site"] },
   ltr: { label: "LTR", watched: true, siteLock: [] },
+  tetra: { label: "TETRA", watched: false, siteLock: ["site"] },
 } as const;
 
 export type SystemKind = keyof typeof SYSTEM_KINDS;
