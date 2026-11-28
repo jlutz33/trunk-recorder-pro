@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use trunk_recorder_plugin::{CallInfo, HostMessage, SystemStatus as PluginSystemStatus, TalkgroupName, UnitEvent};
 
-use crate::protocol::ToClient;
+use crate::protocol::{DropStage, DroppedCall, ToClient};
+use trunk_core::trunk::calls::Reason;
 
 pub enum Output {
     /// A message for the interface.
@@ -160,6 +161,8 @@ struct SourceStats {
     last_error_s: f64,
     rate_measured: f64,
     gain_set: Option<String>,
+    /// Its radio released while recording ([`Session::source_released`]).
+    released: bool,
     /// The newest buffer's arrival (ms) and the samples to its end; and the
     /// same where the rate's window began ([`RATE_WINDOW_MS`]).
     arrived: Option<(f64, u64)>,
@@ -710,6 +713,18 @@ impl Session {
         let text = format!("{}: {error}", self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source)));
         self.log.push(json!({ "timeS": self.engine.status().now_s, "kind": "error", "text": text }));
         self.records.push(Record::text(Level::Error, None, text));
+    }
+
+    /// Source `source`'s radio released (closed while recording goes on, so it can be swapped or
+    /// looked at) or, `released` false, resumed: the status shows it and the log says so. To the
+    /// engine it's a radio gone quiet, as an unplugged one is.
+    pub fn source_released(&mut self, source: usize, released: bool) {
+        let Some(st) = self.stats.get(source) else { return };
+        st.lock().unwrap().released = released;
+        self.meas.released(source, released);
+        let title = self.cfg.sources.get(source).map_or_else(|| format!("Source {}", source + 1), |s| s.title(source));
+        let text = if released { format!("{title}: radio released (Resume opens it again)") } else { format!("{title}: radio resumed") };
+        self.records.push(Record::text(Level::Info, None, text));
     }
 
     /// The gain source `source`'s radio is set to, as it opened or changed:
@@ -1488,10 +1503,23 @@ impl Session {
                 }
                 let r = self.call_record(Level::Info, &u.call, Body::Dropped);
                 self.records.push(r);
+                let d = DroppedCall {
+                    source: Some(u.on.source),
+                    signal: u.reception.signal_db(),
+                    noise: u.reception.noise_db(),
+                    voice_frames: Some(u.frames),
+                    bad_frames: Some(u.bad_frames),
+                    ..self.dropped(&u.call, u.call_num as u64, DropStage::NotSaved, u.why.key())
+                };
+                out.push(Output::Message(ToClient::CallDropped(d)));
             }
             Event::CallEnd(c) => {
                 if self.plugin_topics.calls {
                     out.push(Output::Plugin(HostMessage::CallEnd(self.call_info(&c))));
+                }
+                // Followed, and never recorded for want of a radio (calls passed over on purpose aren't lost).
+                if let Some(why) = c.reason.filter(|r| !c.recording && matches!(r, Reason::NoSource | Reason::NoRecorder)) {
+                    out.push(Output::Message(ToClient::CallDropped(self.dropped(&c, c.id as u64, DropStage::NotRecorded, why.key()))));
                 }
             }
             Event::CallUpdate(c) => {
@@ -1500,6 +1528,36 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// Call `c` (its call's number `call_num`), lost at `stage` for `why`: what
+    /// any lost call says (what it had when recorded is the caller's).
+    fn dropped(&self, c: &Call, call_num: u64, stage: DropStage, why: &'static str) -> DroppedCall {
+        DroppedCall {
+            call_num,
+            system: self.system_name(c.system).to_string(),
+            site: Some(self.site_name(c.site)).filter(|s| !s.is_empty()),
+            talkgroup: c.talkgroup,
+            alpha_tag: c.talkgroup_info.as_ref().map_or(String::new(), |t| t.alpha_tag.clone()),
+            freq_hz: c.freq_hz,
+            source: None,
+            start_time: self.wall_of(c.start_s, c.start_s),
+            length_s: (c.last_update_s - c.start_s).max(0.0),
+            stage,
+            why,
+            detail: None,
+            signal: None,
+            noise: None,
+            voice_frames: None,
+            bad_frames: None,
+        }
+    }
+
+    /// A call of system `system` saved by the engine whose files then couldn't be
+    /// written (the platform writes them): counted as not saved.
+    pub fn not_saved(&mut self, system: u16, why: trunk_core::trunk::NotSaved) {
+        let name = self.system_name(system).to_string();
+        self.meas.call_not_saved(&name, why);
     }
 
     /// A call not saved, as capture rules see it.
@@ -1528,7 +1586,7 @@ impl Session {
             tdma_slot: c.voice.slot().unwrap_or(0) as i64,
             units: units.len(),
             unit_ids: units,
-            not_saved: u.why.to_string(),
+            not_saved: u.why.key().to_string(),
             audio_s: u.audio_s,
             frames: u.frames,
             bad_frames: u.bad_frames,
@@ -1568,6 +1626,7 @@ impl Session {
                 let recent = ss.last_error.as_ref().filter(|_| ss.last_error_s == 0.0 || self.meas.now() - ss.last_error_s < ERROR_SHOWN_S);
                 json!({ "index": i, "label": label, "centerHz": sc.center_hz, "rateHz": sc.rate_hz, "rateMeasured": ss.rate_measured, "gainSet": ss.gain_set,
                         "dropped": ss.dropped, "errors": ss.errors, "lastError": recent, "lastErrorS": recent.filter(|_| ss.last_error_s > 0.0).map(|_| ss.last_error_s.round()), "ended": ss.ended,
+                        "released": ss.released,
                         "errorPpm": tune.error_ppm, "tunePpm": tune.applied_ppm, "tuneSeeded": tune.seeded,
                         // The ppm that removes the error: it was measured against the ppm this run opened the radio with.
                         "ppmApply": tune.error_ppm.map(|e| s.settable_ppm(s.ppm - e)),
@@ -1719,8 +1778,11 @@ fn decode_sites(engine: &Engine, names: &NameBook, system: &str) -> (Vec<Value>,
     let (mut sites, mut patches) = (Vec::new(), Vec::<Value>::new());
     let id = engine.systems().iter().find(|s| s.short_name == system).map_or_else(Default::default, |s| s.id);
     for y in engine.status().sites.iter().filter(|y| y.short_name == system) {
-        let (dmr, nxdn) = protocol_detail(&y.protocol, &|tg| tg_names(names, id, [tg]).remove(0));
-        sites.push(json!({ "index": y.site, "name": y.site_name, "dmr": dmr, "nxdn": nxdn }));
+        let mut site = json!({ "index": y.site, "name": y.site_name, "dmr": null, "nxdn": null, "ltr": null });
+        if let Some((key, detail)) = protocol_detail(&y.protocol, &|tg| tg_names(names, id, [tg]).remove(0)) {
+            site[key] = detail;
+        }
+        sites.push(site);
         for (sg, members) in &y.patches {
             let p = json!({ "supergroup": tg_names(names, id, [*sg])[0], "members": tg_names(names, id, members.iter().copied()) });
             if !patches.iter().any(|h| h["supergroup"] == p["supergroup"]) {
@@ -1731,12 +1793,14 @@ fn decode_sites(engine: &Engine, names: &NameBook, system: &str) -> (Vec<Value>,
     (sites, patches)
 }
 
-/// A DMR or NXDN site's channel table and carriers (its kind, colour code or
-/// RAN, rest channel…), as (DMR, NXDN): the other is none. `tg`: a
-/// talkgroup on a carrier as it's shown.
-pub fn protocol_detail(p: &ProtocolStatus, tg: &dyn Fn(u32) -> Value) -> (Option<Value>, Option<Value>) {
-    (
-        match p { ProtocolStatus::Dmr(d) => Some(d), _ => None }.map(|d| {
+/// A DMR, NXDN or LTR site's channel table and carriers (its kind, colour
+/// code or RAN, rest channel…), under its key ("dmr", "nxdn", "ltr"); none
+/// for the others. `tg`: a talkgroup on a carrier as it's shown.
+pub fn protocol_detail(p: &ProtocolStatus, tg: &dyn Fn(u32) -> Value) -> Option<(&'static str, Value)> {
+    let call = |c: Option<(u32, u32)>| c.map(|(t, src)| json!({ "talkgroup": tg(t), "source": src }));
+    match p {
+        ProtocolStatus::Dmr(d) => Some((
+            "dmr",
             json!({
                 "variant": d.variant.map(|v| v.name()),
                 "colorCode": d.color_code,
@@ -1745,14 +1809,15 @@ pub fn protocol_detail(p: &ProtocolStatus, tg: &dyn Fn(u32) -> Value) -> (Option
                 "sysCode": d.sys_code.map(|c| json!({ "code": c.0, "model": c.model(), "category": c.category() })),
                 "rest": d.rest.map(|(lsn, hz)| json!({ "lsn": lsn, "freqHz": if hz > 0 { Some(hz) } else { None } })),
                 "keyed": d.keyed,
-                "channels": d.channels.iter().map(|c| json!({ "lcn": c.lcn, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
+                "channels": d.channels.iter().map(|c| json!({ "lcn": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
                 "carriers": d.carriers.iter().map(|c| json!({
                     "freqHz": c.hz, "control": c.control, "colorCode": c.color_code,
-                    "slots": c.slots.iter().map(|s| s.map(|(t, src)| json!({ "talkgroup": tg(t), "source": src }))).collect::<Vec<_>>(),
+                    "slots": c.slots.iter().map(|&s| call(s)).collect::<Vec<_>>(),
                 })).collect::<Vec<_>>(),
-            })
-        }),
-        match p { ProtocolStatus::Nxdn(n) => Some(n), _ => None }.map(|n| {
+            }),
+        )),
+        ProtocolStatus::Nxdn(n) => Some((
+            "nxdn",
             json!({
                 "kind": n.kind.name(),
                 "rate": n.rate.map(|r| r.name()),
@@ -1763,11 +1828,22 @@ pub fn protocol_detail(p: &ProtocolStatus, tg: &dyn Fn(u32) -> Value) -> (Option
                 "unknownChannels": n.unknown,
                 "carriers": n.carriers.iter().map(|c| json!({
                     "freqHz": c.hz, "control": c.control, "ran": c.ran, "repeater": c.repeater,
-                    "call": c.call.map(|(t, src)| json!({ "talkgroup": tg(t), "source": src })),
+                    "call": call(c.call),
                 })).collect::<Vec<_>>(),
-            })
-        }),
-    )
+            }),
+        )),
+        ProtocolStatus::Ltr(l) => Some((
+            "ltr",
+            json!({
+                "flavor": l.flavor.map(|f| f.name()),
+                "site": l.site,
+                "channels": l.channels.iter().map(|c| json!({ "lcn": c.number, "freqHz": c.hz, "configured": c.configured })).collect::<Vec<_>>(),
+                "unknownChannels": l.unknown,
+                "carriers": l.carriers.iter().map(|c| json!({ "freqHz": c.hz, "heard": c.heard, "lcn": c.lcn, "call": call(c.call) })).collect::<Vec<_>>(),
+            }),
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -1901,6 +1977,27 @@ mod wall_tests {
         assert_eq!(s.wall(3.0), 1_750_000_013.0);
         assert_eq!(s.wall(0.5), 1_750_000_000.5);
     }
+
+    /// A radio released while recording: the status says so until it's resumed.
+    #[test]
+    fn a_released_radio_says_so_in_the_status() {
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [{ "shortName": "conv", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let released = |s: &Session| match s.status_message(0.0) {
+            ToClient::Status { sources, .. } => sources[0]["released"].clone(),
+            _ => unreachable!(),
+        };
+        assert_eq!(released(&s), json!(false));
+        s.source_released(0, true);
+        assert_eq!(released(&s), json!(true));
+        s.source_released(0, false);
+        assert_eq!(released(&s), json!(false));
+        s.source_released(5, true);
+    }
 }
 
 #[cfg(test)]
@@ -1960,6 +2057,32 @@ mod tone_tests {
         assert_eq!(plugin.as_deref(), Some("Fire Dispatch"));
         let feed = out.iter().find_map(|o| match o { Output::Message(ToClient::MonitorEvent(b)) => b.get("alphaTag").cloned(), _ => None });
         assert_eq!(feed, Some(json!("Fire Dispatch")));
+    }
+
+    /// A call lost says so once, with why: recorded and not kept (with what it
+    /// had), or never recorded for want of a radio; one passed over on purpose doesn't.
+    #[test]
+    fn a_lost_call_is_said_once_with_why() {
+        use trunk_core::trunk::record::{RecordedOn, Reception};
+        let cfg: Config = serde_json::from_value(json!({
+            "sources": [{ "type": "rtlsdr", "serial": "", "centerHz": 155000000, "rateHz": 2400000, "gainDb": 25, "agc": false, "ppm": 0 }],
+            "conventional": [{ "shortName": "wood", "channels": [{ "freqHz": 155200000, "mode": "fm", "name": "Fire Dispatch" }] }]
+        }))
+        .unwrap();
+        let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
+        let call = |id, reason| Call { id, talkgroup: 1, freq_hz: 155_200_000, start_s: 1.0, last_update_s: 16.0, reason, ..Default::default() };
+        let unsaved = trunk_core::trunk::Unsaved { call: Call { recording: true, ..call(7, None) }, call_num: 7, why: trunk_core::trunk::NotSaved::Silent, audio_s: 0.0, frames: 0, bad_frames: 0, on: RecordedOn { recorder: 0, source: 0 }, reception: Reception::default() };
+        let mut out = Vec::new();
+        s.handle(Event::NotSaved(unsaved), &mut out);
+        s.handle(Event::CallEnd(call(8, Some(Reason::NoRecorder))), &mut out);
+        s.handle(Event::CallEnd(call(9, Some(Reason::Encrypted))), &mut out);
+        let dropped: Vec<Value> = out.iter().filter_map(|o| match o { Output::Message(m @ ToClient::CallDropped(_)) => Some(m.to_value()), _ => None }).collect();
+        assert_eq!(dropped.len(), 2, "the encrypted grant isn't lost: {dropped:?}");
+        let pick = |v: &Value| (v["callNum"].clone(), v["system"].clone(), v["stage"].clone(), v["why"].clone(), v["lengthS"].clone());
+        assert_eq!(pick(&dropped[0]), (json!(7), json!("wood"), json!("notSaved"), json!("silent"), json!(15.0)));
+        assert_eq!((&dropped[0]["source"], &dropped[0]["voiceFrames"], dropped[0].get("site")), (&json!(0), &json!(0), None), "what it had; a conventional call has no site");
+        assert_eq!(pick(&dropped[1]), (json!(8), json!("wood"), json!("notRecorded"), json!("noRecorder"), json!(15.0)));
+        assert_eq!((dropped[1].get("source"), dropped[1].get("voiceFrames")), (None, None), "never recorded");
     }
 
     /// An RTL-SDR whose samples hardly move (the corpus capture at 25 dB:
