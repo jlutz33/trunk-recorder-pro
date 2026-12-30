@@ -85,8 +85,8 @@ startup entry; to start it at logon, put a shortcut to `trunk-pro-launcher.exe` 
 
 ## Updating
 
-`trunk-pro.exe update`, from a command prompt in the folder you unzipped, installs the latest release: both
-programs are replaced, together. A recorder that's running goes on recording until the new version is ready, and
+[**Update now** in the interface](../guides/interface.md#updating) installs the latest release. So does `trunk-pro.exe update`,
+from a command prompt in the folder you unzipped. Both programs are replaced, together. A recorder that's running goes on recording until the new version is ready, and
 again once it has started, with its icon back by the clock. If the new version doesn't work, the one before is put
 back and records again. Settings, recordings and any files of your own in the folder stay as they are.
 [Command line](../command-line.md#update) has its options.

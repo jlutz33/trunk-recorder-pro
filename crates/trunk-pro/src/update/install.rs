@@ -120,14 +120,6 @@ pub struct Cannot {
     pub why: String,
 }
 
-impl Cannot {
-    /// `system` has no updating yet.
-    #[cfg_attr(any(target_os = "linux", target_os = "macos", windows), allow(dead_code))]
-    pub fn not_yet(system: &str) -> Cannot {
-        Cannot { kind: Kind::Unsupported, why: format!("This version can't update itself on {system} yet: install the new one as you did this one.") }
-    }
-}
-
 /// What updates a container: its image, by Docker Compose (as docs/getting-started says to run it).
 const CONTAINER_UPDATE: &str = "docker compose pull && docker compose up -d";
 

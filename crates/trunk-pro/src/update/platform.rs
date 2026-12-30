@@ -153,7 +153,7 @@ pub struct Elsewhere;
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 impl Platform for Elsewhere {
     fn cannot(&self, _program: &Path) -> Option<Cannot> {
-        Some(Cannot::not_yet("this system"))
+        Some(Cannot { kind: super::install::Kind::Unsupported, why: "This version can't update itself on this system: install the new one as you did this one.".into() })
     }
     fn asset(&self, version: &str) -> String {
         format!("trunk-pro-{version}")

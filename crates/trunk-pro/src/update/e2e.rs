@@ -36,6 +36,7 @@ use crate::db::TestDir;
 use crate::store::tests::tar_gz;
 use crate::toolkit::sha256_hex;
 
+#[cfg(unix)]
 mod by_root;
 
 /// How long anything here may take: far more than it does, on a computer busy with every other test.
@@ -288,6 +289,7 @@ struct Made<'a> {
     /// What it answers at its trial (empty: what a recorder does).
     trial: &'a str,
     /// The `install.sh` in its package (empty: none).
+    #[cfg_attr(windows, allow(dead_code))]
     install: &'a str,
 }
 
@@ -1193,7 +1195,7 @@ fn the_newer_version_says_how_it_is_installed() {
     }
 }
 
-/// A recorder that can update itself, to look at while working on its page: no build can yet. It says where it is, with 2.0.0
+/// A recorder that can update itself, to look at while working on its page: only a release's build can. It says where it is, with 2.0.0
 /// to go to; quitting it there ends this. `TRP_LOOK_AT`: how that goes (nothing: well; `findings`, `store` or another fault of
 /// [`as_trunk_pro`]) or why it can't (`folder`, `unofficial`). `TRP_LOOK_PORT`: 8080 for `npm run dev`.
 #[cfg(unix)]

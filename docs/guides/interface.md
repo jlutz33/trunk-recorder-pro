@@ -240,7 +240,7 @@ To start recording again after a restart without touching anything, turn on **Re
 
 When a newer release is out, `v<x> available` shows beside the version. It opens what there is to do:
 
-- **Update now**, where this copy can install it itself. **No platform can yet.**
+- **Update now**, where this copy can install it itself.
 - Otherwise why not, and the command that updates it when there is one (in Docker, say), with the release's downloads.
 
 **Update now** downloads the new version, checks it and tries it with your config, while recording goes on. Then the calls in

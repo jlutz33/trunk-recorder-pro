@@ -15,7 +15,7 @@ for interfaces and apps, [Plugin events](plugins/events.md) and [Plugin protocol
 **The recorder can update itself, and says so with a close code of its own**: `4005` `update`, when it's starting again on
 another version. It's back in seconds: reconnect, as for a connection lost, and load again what you keep per version.
 If you treat every code you don't know as a lost connection, there's nothing to change. In client.js it's `CLOSING.update`,
-and `closed`'s `why` can be `"update"`. No released version sends it yet: that comes with the platforms' own parts.
+and `closed`'s `why` can be `"update"`.
 
 New beside it, for control access: the `installUpdate` command, the `update` message (the stage it's at), the `update`
 capability, and `install` in `host.platform.update` (how this copy gets the newer release)

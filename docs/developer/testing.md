@@ -48,14 +48,13 @@ makes an empty one instead (`mkdir -p web/dist && touch web/dist/index.html`).
 The recorder updating itself is tested from end to end by `cargo test --release -p trunk-pro update` (on Windows, where
 CI runs no tests: `cargo build --release -p trunk-pro-launcher` first, and `-- --test-threads=1` after `update`):
 `crates/trunk-pro/src/update/e2e.rs` installs a recorder in a temp folder, updates it from a web server of its own, and has
-new versions that work, die, crash or never answer ([Architecture §16.6](architecture.md#166-the-tests)). They're programs
+new versions that work, die, crash or never answer ([Architecture §16.9](architecture.md#169-the-tests)). They're programs
 running for real: if a test is killed in the middle, one may be left (`as_trunk_pro` in its command line).
 
 `sudo trunk-pro update` is tested the same way (`e2e/by_root.rs`), whoever runs the tests taken for root: what root's
 command does to `/usr/local`, the call and going over run on a Mac too. What needs root itself (the package's own `install.sh`,
 systemd, capabilities, recorders of several users) isn't in these tests: try it on a machine that can be spoiled.
 
-A build that isn't a release's can't update itself, so there's one to look at while working on the page. It says its address,
 CI runs the tests on Linux, so the Mac app's part (`update/macos.rs`, and `mac` in `e2e.rs`) is tested only on a Mac: run it
 there after changing it. Whose signature an app has can only be tested on real releases. Give it two, each in a folder named
 for its version, with its DMG; nothing in them is run:
@@ -64,7 +63,6 @@ for its version, with its DMG; nothing in them is run:
 TRP_RELEASES=~/releases cargo test -p trunk-pro --bin trunk-pro -- a_release_is_known_by_its_makers --ignored --nocapture
 ```
 
-A build from source can't update itself, so there's one to look at while working on the page. It says its address,
 Only a release's build can update itself, so there's one to look at while working on the page (macOS and Linux). It says its address,
 and quitting it in the page ends it. `TRP_LOOK_AT` is how the update goes: nothing for well, `findings` (it waits for a yes),
 `fatal`, `crash`, `deaf` or `keys` (it goes back, for different reasons), `store` (with the store), or `folder` and

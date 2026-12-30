@@ -85,7 +85,7 @@ option.
 
 ## Updating
 
-The app can replace itself with the latest release. From Terminal, while it runs:
+The app can replace itself with the latest release: [**Update now** in the interface](../guides/interface.md#updating), or from Terminal, while it runs:
 
 ```bash
 "/Applications/Trunk Recorder Pro.app/Contents/MacOS/trunk-pro" update

@@ -2569,12 +2569,9 @@ else: the recorder looks for a newer release once a day (`monitor.checkUpdates`)
 version or an address. What's installed is the latest release of the repository whose workflow made the build that's running,
 which `build.yml` builds in for a version's tag alone (`TRP_UPDATES_FROM`); a build made any other way installs nothing.
 
-**Linux installs updates; macOS and Windows not yet.** `macos.rs` and `windows.rs` each say they can't (`Platform::cannot`), so
-their builds don't have the capability `update`, and `trunk-pro update` says what to do instead.
-**Only a Mac's app installs an update so far** (16.5). `linux.rs` and `windows.rs` say they can't (`Platform::cannot`), so there
-no build has the capability `update` and `trunk-pro update` says what to do instead.
-**Only Windows installs an update yet** ([16.6](#166-windows)). `linux.rs` and `macos.rs` each say they can't
-(`Platform::cannot`), so those builds don't have the capability `update` and `trunk-pro update` says what to do instead.
+Linux, macOS and Windows each have what's their own (16.5 to 16.7). A copy that can't be replaced (`Platform::cannot`, a
+container, a folder that can't be written to) doesn't have the capability `update`, and `trunk-pro update` says what to do
+instead.
 
 | Part | File | What it does |
 |---|---|---|
@@ -2584,7 +2581,7 @@ no build has the capability `update` and `trunk-pro update` says what to do inst
 | The swap | `swap.rs`, `note.rs` | The note, the store's copy, the program |
 | The restart | `restart.rs` | In the same process, or handed over to another |
 | The first run, going back | `back.rs`, `crash.rs` | The new version watched until it's well; the old one put back if it isn't |
-| A program that's root's (Linux) | `by_root.rs`, `by_root/root.rs`, `by_root/recorder.rs` | `sudo trunk-pro update` and the recorders that go over with it (16.6) |
+| A program that's root's (Linux) | `by_root.rs`, `by_root/root.rs`, `by_root/recorder.rs` | `sudo trunk-pro update` and the recorders that go over with it (16.5) |
 | Command line | `cli.rs` | `trunk-pro update`, `--check`, `trial` |
 
 ### 16.1 From the button to the new version
@@ -2669,41 +2666,7 @@ Either way the version that starts waits for the port and the store (`Began::wai
 open can outlast it for a moment. In the same process as well: on a Mac the old program's threads are still ending as the new
 one begins.
 
-### 16.5 A Mac's app
-
-`macos.rs`. What's replaced is the whole `Trunk Recorder Pro.app`, at the same path: what macOS lets it do goes by that and
-by whose signature it has. The work is done with macOS's own tools (`hdiutil`, `ditto`, `codesign`, `spctl`, `PlistBuddy`,
-`open`), each with a time limit.
-
-- **Which copy** goes by where the program's file is (`<name>.app/Contents/MacOS/trunk-pro`), not by how it was started, so the
-  app's program run by launchd is the app too. The program by itself, an app that macOS runs from a temporary copy
-  (translocated), one that's another user's, and one that no team signed are refused, saying what to do.
-- **Getting it**: the release's DMG is mounted read-only in the update's own folder, out of Finder's sight, its one app copied
-  out with `ditto`, and the image let go of. An app with a link that leads out of it is refused.
-- **Checking it**, before anything in it runs: whole (`codesign --verify --strict --deep`), with this app's identifier and
-  signed by the team that signed the one that's running (which isn't written down anywhere: it's read from that), accepted by
-  Gatekeeper (`spctl`: notarized), the release's version, and for this macOS. The DMG alone carries the notarization ticket, so
-  `spctl` asks Apple for the app's.
-- **The swap**: the two apps change places in one step (`renamex_np`, `RENAME_SWAP`), so there's never no app. A disk that
-  can't (HFS+, exFAT) has it done in three renames, undone if one fails. The recorder does it itself rather than a tool: macOS
-  13's App Management goes by who changes an app, and should let a program with the same team do it. Refused (`EPERM`), nothing has
-  changed, and it says where to allow it.
-- **The restart**: in place, unless it was opened as an app (`desktop::in_app`). Then it's handed over to a new one opened with
-  `open -n`, which is an app of its own; started by the old one itself, macOS would count it as part of that and could end it
-  with it.
-
-### 16.6 The tests
-
-`update/e2e.rs` runs all of it with real processes: a recorder recording from a file, a web server with the "release", and new
-versions that are well, die, crash, never answer or change the store. What's a build's own (`given.rs`: its version, where its
-releases are, its platform, how long things take) has `stand_in.rs` in its place there, compiled only for the tests, so
-nothing in a build can be turned by an environment variable; `tests/update_e2e.rs` checks that of the program itself. On a Mac
-its `mac` part does the same with real apps and disk images, signed by nobody.
-
-A platform is added by its `Platform` alone. Its own tests are of that: `replace` and `put_back` on an install made in a
-temp folder, `check` on what a release holds. On Linux the end-to-end tests go through Linux's own as well.
-
-### 16.6 A program that's root's
+### 16.5 A program that's root's (Linux)
 
 `install.sh` puts the program in `/usr/local/bin`, where the recorder's user can't replace it. `Updater::how` then says
 `folder`, with the command that can (`Platform::by_hand`): `sudo <its path> update`. That's `by_root/root.rs`; the recorder's side
@@ -2734,7 +2697,30 @@ places a package manager fills, are left alone (`Linux::cannot`).
 temp folder, `check` on what a release holds. Windows has no stand-in: `update/e2e/windows.rs` runs its own `Platform`, with
 the real launcher.
 
-### 16.6 Windows
+### 16.6 A Mac's app
+
+`macos.rs`. What's replaced is the whole `Trunk Recorder Pro.app`, at the same path: what macOS lets it do goes by that and
+by whose signature it has. The work is done with macOS's own tools (`hdiutil`, `ditto`, `codesign`, `spctl`, `PlistBuddy`,
+`open`), each with a time limit.
+
+- **Which copy** goes by where the program's file is (`<name>.app/Contents/MacOS/trunk-pro`), not by how it was started, so the
+  app's program run by launchd is the app too. The program by itself, an app that macOS runs from a temporary copy
+  (translocated), one that's another user's, and one that no team signed are refused, saying what to do.
+- **Getting it**: the release's DMG is mounted read-only in the update's own folder, out of Finder's sight, its one app copied
+  out with `ditto`, and the image let go of. An app with a link that leads out of it is refused.
+- **Checking it**, before anything in it runs: whole (`codesign --verify --strict --deep`), with this app's identifier and
+  signed by the team that signed the one that's running (which isn't written down anywhere: it's read from that), accepted by
+  Gatekeeper (`spctl`: notarized), the release's version, and for this macOS. The DMG alone carries the notarization ticket, so
+  `spctl` asks Apple for the app's.
+- **The swap**: the two apps change places in one step (`renamex_np`, `RENAME_SWAP`), so there's never no app. A disk that
+  can't (HFS+, exFAT) has it done in three renames, undone if one fails. The recorder does it itself rather than a tool: macOS
+  13's App Management goes by who changes an app, and should let a program with the same team do it. Refused (`EPERM`), nothing has
+  changed, and it says where to allow it.
+- **The restart**: in place, unless it was opened as an app (`desktop::in_app`). Then it's handed over to a new one opened with
+  `open -n`, which is an app of its own; started by the old one itself, macOS would count it as part of that and could end it
+  with it.
+
+### 16.7 Windows
 
 `update/windows.rs`. The install is the folder with `trunk-pro.exe` and `trunk-pro-launcher.exe`.
 
@@ -2751,9 +2737,8 @@ the real launcher.
   the new one. The launcher ends at once, so from there nothing stays.
 - **Watching.** Nothing in the process catches every crash, so a new version always has another watching it (`Platform::watches`).
   While it's on trial, Windows Error Reporting is off for it (`Platform::on_trial`): it would hold a crashed one for 20 s or more.
-temp folder, `check` on what a release holds.
 
-### 16.6 The page
+### 16.8 The page
 
 `web/src/update.ts` has the rules (what a greeting means, how long is too long), `controller.ts` the state, `UpdatePanel.tsx`
 what's shown, `reload.ts` the page loading itself again.
@@ -2773,3 +2758,14 @@ what's shown, `reload.ts` the page loading itself again.
   manifest doesn't describe or whose manifest isn't known. All of that change goes, not the secret alone, which applied later
   would be another change than the one made; the page that comes names the plugin. Edits of the config are saved before the recorder goes: the field being
   typed in is left, and nothing waits its 300 ms any more.
+
+### 16.9 The tests
+
+`update/e2e.rs` runs all of it with real processes: a recorder recording from a file, a web server with the "release", and new
+versions that are well, die, crash, never answer or change the store. What's a build's own (`given.rs`: its version, where its
+releases are, its platform, how long things take) has `stand_in.rs` in its place there, compiled only for the tests, so
+nothing in a build can be turned by an environment variable; `tests/update_e2e.rs` checks that of the program itself. On a Mac
+its `mac` part does the same with real apps and disk images, signed by nobody.
+
+A platform is added by its `Platform` alone. Its own tests are of that: `replace` and `put_back` on an install made in a
+temp folder, `check` on what a release holds. On Linux the end-to-end tests go through Linux's own as well.

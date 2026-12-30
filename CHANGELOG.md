@@ -7,37 +7,25 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Added
 
-- **Linux: the recorder updates itself.** `sudo trunk-pro update` where you installed it with `install.sh`, `trunk-pro update`
-  where it's in a folder of your own. It gets the latest release, tries it with your settings while recording goes on, then
-  saves the calls in progress and records again on the new version a second or so later, as a service or not, with nothing to
-  restart. If the new version doesn't work, the one before comes back by itself. (This works from this version on: install this one as
-  before.) See [Updating](docs/install/linux.md#updating).
-- **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated. On
-  macOS and Windows `trunk-pro update` can't install it yet, and says what to do instead. See
-  [update](docs/command-line.md#update).
+- **The recorder can update itself**: **Update now** in the interface's `v… available` badge, or `trunk-pro update`. It gets the
+  latest release, checks it and tries it with your settings while recording goes on, then saves the calls in progress, starts
+  again on the new version and records on. If the new version doesn't work, the one before comes back by itself, with its call
+  store, and says why. Nothing is installed until you ask for it. (This works from this version on: install this one as
+  before.) See [Updating](docs/guides/interface.md#updating) and [update](docs/command-line.md#update).
+  - **Linux**: `sudo trunk-pro update` where you installed it with `install.sh`: the interface gives the command. Both ways
+    where it's in a folder of your own. As a service or not, there's nothing to restart. See
+    [Updating](docs/install/linux.md#updating).
+  - **macOS**: opened as an app, run by launchd or from Terminal. The new version has to be signed by the same makers, and
+    notarized. See [Updating](docs/install/macos.md#updating).
+  - **Windows**: both programs are replaced, in a folder you can write to, so not one in Program Files. See
+    [Updating](docs/install/windows.md#updating).
+  - Docker and copies built from source are updated as before: the badge says how.
+- **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated.
 
 ### Changed
 
+- **The `v… available` badge shows on a phone too**, and opens what there is to do, with the command to run when there's one.
 - **Linux: `install.sh` puts the program in place whole**, by a rename: there's no moment without one, or with part of one.
-- **`trunk-pro update --check`** says which version this is, which the latest release is, and how this copy is updated.
-  `trunk-pro update` installs it, where this copy can replace itself (the Mac app so far), and says what to do instead where it
-  can't. See [update](docs/command-line.md#update).
-- **The Mac app can update itself**, opened as an app, run by launchd or from Terminal: `trunk-pro update`. It goes on recording
-  while the new version is downloaded, checked (signed by the same makers and notarized) and tried, then starts again on it
-  and records on. If the new version doesn't work, the one before is put back. See
-  [Updating](docs/install/macos.md#updating).
-  `trunk-pro update` installs it on Windows; elsewhere no copy can replace itself yet, and it says what to do instead. See
-  [update](docs/command-line.md#update).
-- **Windows: the recorder updates itself.** `trunk-pro.exe update` replaces both programs while the recorder goes on recording,
-  starts the new version as the old one was started, and puts the old one back if the new one doesn't work. It needs a folder
-  you can write to, so not one in Program Files. See [Updating](docs/install/windows.md#updating).
-  `trunk-pro update` will install it, once the platforms' own parts are in: no copy can replace itself yet, and it says what
-  to do instead. See [update](docs/command-line.md#update).
-- **Update from the interface**: where a copy can replace itself (none can yet), the `v… available` badge opens **Update now**.
-  Every browser that's open shows how it's going, waits while the recorder restarts, and loads the new version's page by
-  itself. If the new version doesn't work, the one before comes back and the interface says why. Elsewhere the badge opens
-  the reason, and the command to run when there's one. The badge shows on a phone too. See
-  [Updating](docs/guides/interface.md#updating).
 
 ### Fixed
 

@@ -60,7 +60,7 @@ which of them this copy takes.
 sudo trunk-pro update
 ```
 
-It downloads the latest release, checks it against the release's checksums, runs the new package's own `install.sh` (with the
+The interface gives this command too, to copy. It downloads the latest release, checks it against the release's checksums, runs the new package's own `install.sh` (with the
 `PREFIX` you gave), and moves each recorder that runs from that program over to the new version, whoever runs it and
 however: from a terminal, a user service or a system service. The recorder goes on recording while the new version is tried with its
 settings, then saves the calls in progress and is recording again a second or so later. There's nothing to restart.
@@ -69,8 +69,8 @@ If the new version doesn't work for one of them (it doesn't start, doesn't recor
 3 minutes), the version before is put back for all of them, and the command says why. Wait for the command to end: once it has
 said `stopping`, Ctrl-C and a lost connection no longer stop it.
 
-**Unpacked in a folder of your own**, without `install.sh`: `trunk-pro update`, without `sudo`. It does the same, for the
-recorder on your settings. Only the program is replaced: the README, `install.sh` and the udev rule beside it stay as they
+**Unpacked in a folder of your own**, without `install.sh`: [**Update now** in the interface](../guides/interface.md#updating), or
+`trunk-pro update`, without `sudo`. It does the same, for the recorder on your settings. Only the program is replaced: the README, `install.sh` and the udev rule beside it stay as they
 were. If the new version has radios the old one hadn't, take its udev rule from the package.
 
 **By hand**, as for an older version that has no `trunk-pro update`: download the new tarball, run its
