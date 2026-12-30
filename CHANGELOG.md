@@ -31,6 +31,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **Windows: the recorder updates itself.** `trunk-pro.exe update` replaces both programs while the recorder goes on recording,
   starts the new version as the old one was started, and puts the old one back if the new one doesn't work. It needs a folder
   you can write to, so not one in Program Files. See [Updating](docs/install/windows.md#updating).
+  `trunk-pro update` will install it, once the platforms' own parts are in: no copy can replace itself yet, and it says what
+  to do instead. See [update](docs/command-line.md#update).
+- **Update from the interface**: where a copy can replace itself (none can yet), the `v… available` badge opens **Update now**.
+  Every browser that's open shows how it's going, waits while the recorder restarts, and loads the new version's page by
+  itself. If the new version doesn't work, the one before comes back and the interface says why. Elsewhere the badge opens
+  the reason, and the command to run when there's one. The badge shows on a phone too. See
+  [Updating](docs/guides/interface.md#updating).
 
 ### Fixed
 
