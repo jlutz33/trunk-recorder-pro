@@ -682,6 +682,8 @@ changes nothing.
 
 `trunk-pro update` installs the latest release in place of this program, where this copy can do that: **on Linux** for now.
 On macOS and Windows it says so, and you install the new version as you did this one ([Install](install/README.md)). A copy that runs in a
+`trunk-pro update` installs the latest release in place of this program, where this copy can do that. **Only Windows can yet**
+([Updating](install/windows.md#updating)): elsewhere it says so, and you install the new version as you did this one ([Install](install/README.md)). A copy that runs in a
 container, or that wasn't made as a release (built from source, a development build), never replaces itself, and says what to
 do instead.
 `trunk-pro update` installs the latest release in place of this program, where this copy can do that. **Only the Mac app can so

@@ -164,10 +164,8 @@ impl Platform for StandIn {
 
 /// [`Platform`]'s own of everything.
 #[cfg(not(windows))]
-#[cfg(not(windows))]
 struct AsItIs;
 
-#[cfg(not(windows))]
 #[cfg(not(windows))]
 impl Platform for AsItIs {
     fn cannot(&self, _program: &Path) -> Option<Cannot> {

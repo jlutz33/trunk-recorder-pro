@@ -26,6 +26,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   while the new version is downloaded, checked (signed by the same makers and notarized) and tried, then starts again on it
   and records on. If the new version doesn't work, the one before is put back. See
   [Updating](docs/install/macos.md#updating).
+  `trunk-pro update` installs it on Windows; elsewhere no copy can replace itself yet, and it says what to do instead. See
+  [update](docs/command-line.md#update).
+- **Windows: the recorder updates itself.** `trunk-pro.exe update` replaces both programs while the recorder goes on recording,
+  starts the new version as the old one was started, and puts the old one back if the new one doesn't work. It needs a folder
+  you can write to, so not one in Program Files. See [Updating](docs/install/windows.md#updating).
 
 ### Fixed
 
