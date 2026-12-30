@@ -3,6 +3,11 @@
 Each version's section is its GitHub release notes (CI copies the section
 under `## [<version>]` when the tag `v<version>` is pushed).
 
+## [0.9.90]
+
+**This is a test, not a release of Trunk Recorder Pro.** It was made on a fork to try the updater, and it will be deleted.
+Please don't install it: the real releases are at <https://github.com/TrunkRecorder/trunk-recorder-pro/releases>.
+
 ## [Unreleased]
 
 ### Added
