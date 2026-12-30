@@ -169,11 +169,13 @@ const LATEST: &str = "/releases/latest";
 #[derive(Clone)]
 struct Releases {
     at: String,
+    /// They're a Mac's ([`mac`]).
+    mac: bool,
     files: Arc<Mutex<BTreeMap<String, Vec<u8>>>>,
 }
 
 impl Releases {
-    fn new() -> Releases {
+    fn new(mac: bool) -> Releases {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", l.local_addr().unwrap());
         let files: Arc<Mutex<BTreeMap<String, Vec<u8>>>> = Arc::default();
@@ -184,12 +186,12 @@ impl Releases {
                 std::thread::spawn(move || answer(s, &served));
             }
         });
-        Releases { at, files }
+        Releases { at, mac, files }
     }
 
     /// The latest release is `version`, its one file `data`, whose checksum is said to be `sum`.
     fn latest(&self, version: &str, data: Vec<u8>, sum: &str) {
-        let name = asset(version);
+        let name = if self.mac { format!("trunk-pro-{version}-macos.dmg") } else { asset(version) };
         let file = |n: &str| json!({ "name": n, "browser_download_url": format!("{}/{version}/{n}", self.at) });
         let release = json!({ "tag_name": format!("v{version}"), "html_url": format!("{}/{version}", self.at), "assets": [file(&name), file("SHA256SUMS")] });
         *self.files.lock().unwrap() = BTreeMap::from([
@@ -273,13 +275,23 @@ struct Made<'a> {
 impl Bench {
     /// 1.0.0, installed and set up to record. Nothing runs yet.
     fn new(name: &str) -> Bench {
+        Bench::with(name, false)
+    }
+
+    /// The same, as what's updated is: a program by itself, or a Mac's app ([`mac`]).
+    fn with(name: &str, mac: bool) -> Bench {
         let (dir, port) = (TestDir::new(&format!("update-e2e-{name}")), free_port());
-        let program = dir.join("install/bin/trunk-pro");
-        let b = Bench { program, starts: dir.join("starts"), door: format!("/tmp/trp-{}-{port}.sock", std::process::id()).into(), dir, port, releases: Releases::new(), restart: "inPlace", wait: 180 };
-        std::fs::create_dir_all(b.program.parent().unwrap()).unwrap();
+        let program = dir.join(if mac { "install/Trunk Recorder Pro.app/Contents/MacOS/trunk-pro" } else { "install/bin/trunk-pro" });
+        let b = Bench { program, starts: dir.join("starts"), door: format!("/tmp/trp-{}-{port}.sock", std::process::id()).into(), dir, port, releases: Releases::new(mac), restart: "inPlace", wait: 180 };
+        std::fs::create_dir_all(b.folder()).unwrap();
         b.set_up();
         b.install(&b.script("1.0.0", Made { first: r#"for a; do case "$a" in *config.json) d=$(dirname "$a"); if [ -f "$d/keys.json.gone" ]; then mv "$d/keys.json.gone" "$d/keys.json"; fi;; esac; done"#, ..Default::default() }));
         b
+    }
+
+    /// The folder what's updated is in.
+    fn folder(&self) -> PathBuf {
+        if self.releases.mac { self.dir.join("install") } else { self.program.parent().unwrap().into() }
     }
 
     /// Its config and what that names.
@@ -331,6 +343,10 @@ impl Bench {
     }
 
     fn install(&self, script: &str) {
+        #[cfg(target_os = "macos")]
+        if self.releases.mac {
+            return super::macos::tests::app(self.program().ancestors().nth(3).unwrap(), "1.0.0", script);
+        }
         // (By a program of its own: were it open here to be written, whatever another test starts at that moment would have it
         // open too, and Linux doesn't run a file that is.)
         let made = self.dir.join("script");
@@ -342,6 +358,11 @@ impl Bench {
     /// Release `version`, made as `m` says. Its script.
     fn release(&self, version: &str, m: Made) -> String {
         let script = self.script(version, m);
+        #[cfg(target_os = "macos")]
+        if self.releases.mac {
+            mac::release(self, version, &script, |_| {});
+            return script;
+        }
         let (program, readme, install) = (format!("trunk-pro-{version}/trunk-pro"), format!("trunk-pro-{version}/README.md"), format!("trunk-pro-{version}/install.sh"));
         let mut files: Vec<(&str, &[u8])> = vec![(&program, script.as_bytes()), (&readme, b"hi")];
         files.extend((!m.install.is_empty()).then_some((install.as_str(), m.install.as_bytes())));
@@ -355,6 +376,9 @@ impl Bench {
         let mut c = Command::new(self.program());
         c.args(args).env("TRP_TEST_FROM", "someone/trunk-pro").env("TRP_TEST_GITHUB", &self.releases.at).env("TRP_TEST_STARTS", &self.starts).env("TRP_TEST_DOOR", &self.door).stdin(Stdio::null());
         c.env("TRP_TEST_RESTART", self.restart).env("TRP_TEST_WAIT", self.wait.to_string());
+        if self.releases.mac {
+            c.env("TRP_TEST_PLATFORM", "mac");
+        }
         c
     }
 
@@ -441,7 +465,7 @@ impl Bench {
     /// What there is beside the program, and of copies beside the store.
     fn left(&self) -> Vec<String> {
         let names = |d: PathBuf| std::fs::read_dir(d).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
-        names(self.program.parent().unwrap().into()).into_iter().filter(|n| n != "trunk-pro").chain(names(self.data()).into_iter().filter(|n| n.contains(".before-"))).collect()
+        names(self.folder()).into_iter().filter(|n| n != "trunk-pro" && n != "Trunk Recorder Pro.app").chain(names(self.data()).into_iter().filter(|n| n.contains(".before-"))).collect()
     }
 
     fn installed(&self) -> String {
@@ -1213,4 +1237,89 @@ fn the_command_line_updates() {
     let _r = Running { child: Some(b.recorder(&[]).spawn().unwrap()), over: Arc::default() };
     assert_eq!(phase(&b.greeted("3.0.0").1), "idle");
     b.cleared();
+}
+
+/// The same on a Mac's app, with all that's the Mac's own (`macos.rs`): the release's disk image, the app's signature (the
+/// tests' are signed by nobody), and the whole app replaced. Restarted in place, as where launchd runs it: opening an app puts
+/// it on the screen, so that isn't tested here.
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use crate::update::macos::tests::{app, image};
+
+    /// Release `version`, an app whose program is `script`, changed by `then` once it's signed.
+    pub fn release(b: &Bench, version: &str, script: &str, then: impl Fn(&Path)) {
+        let of = b.dir.join(format!("release-{version}-{}", trunk_app::files::unique()));
+        app(&of.join("Trunk Recorder Pro.app"), version, script);
+        then(&of.join("Trunk Recorder Pro.app"));
+        let data = image(&of);
+        let sum = sha256_hex(&data);
+        b.releases.latest(version, data, &sum);
+    }
+
+    fn version(b: &Bench) -> bool {
+        std::fs::read_to_string(b.program().ancestors().nth(2).unwrap().join("Info.plist")).unwrap().contains("<string>2.0.0</string>")
+    }
+
+    #[test]
+    fn an_app_s_update_goes_on_recording() {
+        let b = Bench::with("mac", true);
+        let r = b.start(&[]);
+        assert_eq!(stages(&updated(&b, Made::default())), ALL);
+        b.records("2.0.0");
+        b.cleared();
+        assert!(version(&b) && b.installed() == b.script("2.0.0", Made::default()));
+        // And the next one from there.
+        b.release("3.0.0", Made::default());
+        let mut p = b.greeted("2.0.0").0;
+        assert_eq!(stages(&p.update()), ALL);
+        b.records("3.0.0");
+        b.cleared();
+        assert!(b.starts().iter().all(|(_, pid)| *pid == r.id()), "one process throughout: {:?}", b.starts());
+    }
+
+    /// However the new app fails (it says so, it crashes, it's never well, it ends and is started again), the old one is back whole.
+    #[test]
+    fn an_app_that_fails_is_gone_back_on() {
+        std::thread::scope(|s| {
+            for (fault, why) in [("fatal", "made to fail"), ("crash", "it stopped before it was ready"), ("deaf", "it hasn't got as far as its web server"), ("exit", "it stopped before it was ready")] {
+                s.spawn(move || {
+                    let mut b = Bench::with(&format!("mac-{fault}"), true);
+                    b.wait = if fault == "deaf" { 3 } else { 180 };
+                    let (_r, was) = (if fault == "exit" { b.served(&[]) } else { b.start(&[]) }, b.installed());
+                    updated(&b, Made { fault, ..Default::default() });
+                    b.until("1.0.0 is back", || (b.versions().len() > 2 && b.versions().last().unwrap() == "1.0.0").then_some(()));
+                    b.is_back(&was, why);
+                    assert!(!version(&b));
+                });
+            }
+        });
+    }
+
+    /// A release that isn't an app as its makers signed it changes nothing, and nothing of it runs.
+    #[test]
+    fn an_app_that_is_not_right_changes_nothing() {
+        let b = Bench::with("mac-before", true);
+        let _r = b.start(&[]);
+        b.greeted("1.0.0").0.record();
+        let ran = b.dir.join("ran");
+        let script = format!("#!/bin/sh\ntouch '{}'\n", ran.display());
+        let fails = |why: &str| {
+            // (A connection of its own: one that nobody reads while an image is made, which can take minutes, is closed.)
+            let said = b.greeted("1.0.0").0.update();
+            assert_eq!(stages(&said), ["finding", "downloading", "checking", "failed"], "{said:?}");
+            let message = said.last().unwrap()["message"].as_str().unwrap();
+            assert!(message.contains(why), "{message}");
+            assert!(b.left().is_empty() && !b.data().join("update.json").exists() && !version(&b) && !ran.exists(), "{why}: {:?}", b.left());
+            assert_eq!(phase(&b.greeted("1.0.0").1), "running", "{why}");
+        };
+        release(&b, "2.0.0", &script, |app| std::fs::write(app.join("Contents/Resources/README.md"), "ho").unwrap());
+        fails("isn't as its makers signed it");
+        release(&b, "2.0.0", &script, |app| std::fs::remove_dir_all(app.join("Contents/_CodeSignature")).unwrap());
+        fails("isn't as its makers signed it");
+        release(&b, "2.0.0", &script, |at| app(at, "1.9.9", &script));
+        fails("The release is 2.0.0, but the app in it says it's 1.9.9");
+        b.releases.latest("2.0.0", b"not an image".to_vec(), &sha256_hex(b"not an image"));
+        fails("disk image can't be opened");
+    }
 }
