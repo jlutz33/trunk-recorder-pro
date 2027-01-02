@@ -3,7 +3,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use block2::Block;
 use dispatch2::DispatchQueue;
@@ -25,8 +24,6 @@ use crate::runtime::Ctx;
 
 /// The icon follows the recorder this often, s.
 const EVERY_S: f64 = 1.0;
-/// A click on the app's notification comes this close to macOS opening the app again for it.
-const CLICK: Duration = Duration::from_millis(250);
 
 /// The application is running (else there's no main thread to ask, [`show`]).
 static RUNNING: AtomicBool = AtomicBool::new(false);
@@ -41,7 +38,7 @@ thread_local! {
 pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
     let Some(mtm) = MainThreadMarker::new().filter(|_| super::in_app()) else { return serve() };
     let app = NSApplication::sharedApplication(mtm);
-    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default(), announced: Cell::default(), clicked: Cell::default() });
+    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default() });
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&delegate.main_menu()));
     // (Read first: placing it reads the config too, for the name.)
@@ -99,10 +96,6 @@ struct Ivars {
     /// AppKit was told to wait for the server's end.
     leaving: Cell<bool>,
     done: Cell<bool>,
-    /// A download was announced: the app has had a notification to click.
-    announced: Cell<bool>,
-    /// The notification was last clicked.
-    clicked: Cell<Option<Instant>>,
 }
 
 define_class!(
@@ -116,20 +109,10 @@ define_class!(
 
     unsafe impl NSApplicationDelegate for Delegate {
         /// Opened again (Finder, a click in the Dock): macOS asks the running one. It does for a click on the
-        /// notification too, which shows a file instead: once there has been one to click, which of the two it
-        /// was is known a moment later, whichever comes first.
+        /// app's notification too, which isn't a wish for the dashboard: that one shows the download ([`Self::clicked`]).
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopened(&self, _app: &NSApplication, _windows: bool) -> bool {
-            if self.ivars().announced.get() {
-                std::thread::spawn(|| {
-                    std::thread::sleep(CLICK);
-                    on_main(|d| {
-                        if d.ivars().clicked.get().is_none_or(|t| t.elapsed() > 2 * CLICK) {
-                            d.ivars().recorder.open();
-                        }
-                    });
-                });
-            } else {
+            if !notify::asked_this() {
                 self.ivars().recorder.open();
             }
             false
@@ -197,7 +180,6 @@ define_class!(
             self.refresh();
             if let Some((title, text, version)) = self.ivars().recorder.to_announce() {
                 self.ivars().recorder.announced(&version);
-                self.ivars().announced.set(true);
                 notify::show(title, text);
             }
         }
@@ -206,7 +188,6 @@ define_class!(
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn clicked(&self, _center: &AnyObject, _response: &AnyObject, done: &Block<dyn Fn()>) {
             on_main(|d| {
-                d.ivars().clicked.set(Some(Instant::now()));
                 d.ivars().recorder.show_download();
             });
             done.call(());

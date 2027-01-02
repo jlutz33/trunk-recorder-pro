@@ -9,6 +9,30 @@ use objc2_foundation::{NSError, NSObject, NSString};
 #[link(name = "UserNotifications", kind = "framework")]
 unsafe extern "C" {}
 
+/// Whether what the app is being asked just now (the Apple event it's handling) comes from the system's notifications:
+/// a click on one of the app's, for which macOS has the app opened again as a click in the Dock does. (Measured
+/// on macOS 27: the reopen's sender is `usernoted` for a notification, the Dock or whoever opened the app otherwise.)
+pub fn asked_this() -> bool {
+    /// `keySenderPIDAttr`.
+    const SENDER: u32 = u32::from_be_bytes(*b"spid");
+    // SAFETY: Foundation's classes, and methods of these arguments and results; what there's none of is nil.
+    let sender: Option<i32> = unsafe {
+        let manager: Retained<NSObject> = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+        let event: Option<Retained<NSObject>> = msg_send![&manager, currentAppleEvent];
+        let pid: Option<Retained<NSObject>> = event.and_then(|e| msg_send![&e, attributeDescriptorForKeyword: SENDER]);
+        pid.map(|p| msg_send![&p, int32Value])
+    };
+    sender.is_some_and(notifies)
+}
+
+/// Whether process `pid` is the system's notification service.
+fn notifies(pid: i32) -> bool {
+    let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: a buffer of the length said, which the call fills with the program's path.
+    let n = unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+    n > 0 && path[..n as usize].ends_with(b"/usernoted")
+}
+
 /// `UNAuthorizationOptionAlert`.
 const ALERT: usize = 1 << 2;
 /// `UNNotificationPresentationOptionList` and `Banner`: shown with the app in front too.
@@ -53,5 +77,21 @@ fn add(title: &str, text: &str) {
         let request: Retained<NSObject> = msg_send![class!(UNNotificationRequest), requestWithIdentifier: &*NSString::from_str("update"), content: &*content, trigger: now];
         let done: Option<&Block<dyn Fn(*mut NSError)>> = None;
         let _: () = msg_send![&center(), addNotificationRequest: &*request, withCompletionHandler: done];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The notification service is told from any other sender, and nothing is being asked outside an event.
+    #[test]
+    fn a_reopen_from_the_notifications_is_told_from_the_docks() {
+        let pid = |name: &str| String::from_utf8(std::process::Command::new("/usr/bin/pgrep").args(["-x", name]).output().unwrap().stdout).unwrap().lines().next().and_then(|p| p.parse::<i32>().ok());
+        assert!(!notifies(std::process::id() as i32) && !notifies(-1));
+        assert_eq!(pid("Dock").map(notifies), pid("Dock").map(|_| false));
+        // (Where somebody is logged in: a build machine may have neither.)
+        assert_eq!(pid("usernoted").map(notifies), pid("usernoted").map(|_| true));
+        assert!(!asked_this());
     }
 }
