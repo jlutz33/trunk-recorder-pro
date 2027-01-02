@@ -96,6 +96,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   found may be one of, in neighbours' names, and in the offer to make two systems one.
 - **RF: a radio's card says how many voice channels were opened on it this run.** It called them calls, which on a trunked system they
   aren't: two calls can share a channel.
+- **No false "Can't write to the recordings folder" at startup** when calls go to folders in it, as shares mounted in one locked against
+  writes (#447): it was still checked itself as the recorder started. Folders only a system that's off would use are no longer checked, or made.
+  On macOS, the Spotlight check looks in the folders calls go to as well.
+- **Mac app with its icon in the Dock alone: its menu no longer shows why an earlier Start failed** after recording has started and stopped since.
+- **A search for radios isn't lost** when the config changes or a SoapyRemote server is found during it, and an older list of radios no longer
+  takes a newer one's place.
+- **Temporary files left when the recorder was killed in the middle of saving** (`.config.json.….tmp` and the like, beside the config) are
+  deleted at the next start, once they're an hour old.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 

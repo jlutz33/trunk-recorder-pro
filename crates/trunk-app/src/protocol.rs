@@ -496,8 +496,8 @@ pub enum ToClient {
     RadioReferencePreview { id: u64, preview: Option<Box<crate::radioreference::Preview>>, error: Option<String> },
     /// Every radio found, of every kind (the drivers', and those on the network the sources name),
     /// and each driver's state (control access: other machines' addresses, device arguments and
-    /// where drivers are looked for). Answers `listRadios` and `findRadios`; sent again when the
-    /// radios on the network change.
+    /// where drivers are looked for). Answers `listRadios` (to its sender) and `findRadios` (to
+    /// every connection with control); sent again when the radios on the network change.
     Radios { radios: Vec<FoundRadio>, drivers: Drivers },
     /// The recording's phase; `restart_needed`: the config was edited, since
     /// Start, in what a run reads only when it starts ([`crate::config::Config::needs_restart`]);
@@ -1135,7 +1135,8 @@ pub enum Command {
     /// network asked).
     ListRadios,
     /// Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the
-    /// sources name: answered with `radios` (a search can take seconds).
+    /// sources name: every connection with control is told what's found, as `radios` (a search can
+    /// take seconds).
     FindRadios,
     ListDir { #[serde(default)] path: String },
     ReadTrConfig { path: String },

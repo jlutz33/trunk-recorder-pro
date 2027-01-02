@@ -3346,7 +3346,7 @@ export type FromRecorder =
   | { type: "mdcUnits"; system: string; units: number[] }
   /** Which key containers are unlocked, after an unlock, a lock or a config change. */
   | { type: "keys"; sources: LockableKeys[] }
-  /** Every radio found, of every kind (to control connections), and each driver's state (null: the browser build, which has no drivers). Answers listRadios and findRadios; sent again when the radios on the network change. */
+  /** Every radio found, of every kind (to control connections), and each driver's state (null: the browser build, which has no drivers). Answers listRadios (to its sender) and findRadios (to every control connection); sent again when the radios on the network change. */
   | { type: "radios"; radios: FoundRadio[]; drivers: Drivers | null }
   | ({ type: "state" } & PhaseState)
   /** The config, and its version: what an edit of it (setConfig) is sent with. */
@@ -3472,7 +3472,7 @@ export type ToRecorder =
   | { type: "stop" }
   /** List the radios found (no USRP or SoapySDR search, no radio on the network asked): answered with `radios`. */
   | { type: "listRadios" }
-  /** Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the sources name: answered with `radios` (a search can take seconds). */
+  /** Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the sources name: every control connection is told what's found, as `radios` (a search can take seconds). */
   | { type: "findRadios" }
   /** A folder's subfolders, for the folder picker ("" = the home folder). */
   | { type: "listDir"; path: string }

@@ -93,11 +93,9 @@ const QUEUE: usize = 1024;
 /// What this recorder is called (`hello.host.recorder`), as last said by [`set_recorder_name`].
 static RECORDER: RwLock<String> = RwLock::new(String::new());
 
-/// Says what plugins started from now on are told this recorder is called: its name in the
-/// config (`server.name`), else this computer's, as the tab title and the network listing have it.
+/// Says what plugins started from now on are told this recorder is called.
 pub fn set_recorder_name(server: &trunk_app::config::Server) {
-    let name = if server.name.trim().is_empty() { crate::platform::computer_name() } else { server.name.trim().to_string() };
-    *RECORDER.write().unwrap() = name;
+    *RECORDER.write().unwrap() = crate::platform::recorder_name(server);
 }
 
 /// A call's start or end, by its id. A plugin keeps track of what's going by

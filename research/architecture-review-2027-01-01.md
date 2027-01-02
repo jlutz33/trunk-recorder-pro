@@ -286,3 +286,24 @@ Checked: the workspace's tests (on SQLite; no PostgreSQL here), the web's, and t
 | B10 | Done. `expect: {}` came in with #478, which began passing the address and blanked it for TETRA to keep what #461's list had added (no address, for any kind but P25 and SmartNet); no reason given. A neighbour added has always had it |
 | D9 | Done: `heardOn` asks `copyKept`; tested for every fate |
 | B11 | Done: confirmed (one channel of two slots is one). The card says "voice channels opened this run"; what's counted is as it was |
+
+### Step 4: the binary
+
+| | Outcome |
+|---|---|
+| B12 | Done. `Folder::put` sets the path and the folders calls go to together, and nothing else sets either; startup asks `Folders::check(cfg)`. Tested with a locked root: nothing wrong is found, and the monitor's first tick has nothing new to check |
+| B13 | Done: `call_folders` goes by `Config::recordings` (the systems that are on). None on: the folder of the config's own format, so #447's root isn't asked then either |
+| B16 | Done: `Folder::dirs`, asked by the folder check and the Spotlight check alike (name, disk, its calls, the file written). Indexed if one of them is, excluded if all are |
+| B14, D3 | Done: `not_started` is gone; `begin_recording` already put its error in `ctx.phase`. `macos.rs` and `windows.rs` needed no change |
+| B15 | Partly as claimed. A search's answer couldn't overwrite a newer list: its connection waits for the command, so what's told to everyone comes after it. The other way round was real: a list begun earlier for a config change (asking a network radio takes seconds), or for a SoapyRemote server, was told after the answer and took the search's USRPs away, or lacked the newer server. `radio::Listings` has the turn for the config change, the watcher and `findRadios`. The newest also does what those it overtakes were to (search, ask), or dropping them would lose the search |
+| B15, `listRadios` | Left answering its sender alone, with no turn. It's quick and without what a search found, so told to everyone it would take that from their lists. A list now has its slow parts first and the radios plugged in last, so a slower one isn't behind it |
+| B15, left | A list made without a search still leaves out the USRPs and SoapySDR radios an earlier one found, as before (a config change or a SoapyRemote server, for everyone) |
+| D11 | Done: `Runtimes::hosts` is a `Newest`; a host's notes carry its `Turn` |
+| B17 | Done: `files::clear_temporary`, at startup once the port is ours, in the config's folder, `plugin-hold` and `interface-screenshots` (every folder the recorder writes so; not the corpus tool's cache). The exact name, a file, an hour old. By age and not by pid: in a container each run has the same one. Spotlight's leftovers go by the same `clear_leftovers` |
+| B18 | Left for the user: whether to raise `INTERFACE_API` |
+| D10 | Done: `platform::recorder_name`. Running plugins aren't told of a rename, as documented; nor is one restarted alone, whose `hello` is made with its host |
+| D13 | Done: `archive::places` |
+| Docs | Done: the startup dialog with `--tray`; `retryS` and `macIcon` in `llms.txt`; the `radios` message's audience, which the table had under "the sender only" |
+
+Checked: the workspace's tests (macOS, SQLite), the web's, the schema, the wasm check. Windows: type-checked only, from a Mac with its C
+libraries stubbed; neither built nor run. The Spotlight check over several folders wasn't tried against a real Spotlight.

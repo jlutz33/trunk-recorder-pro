@@ -1836,14 +1836,8 @@ pub(crate) fn apply_config(ctx: &Ctx, old: &crate::config::Config, new: &crate::
     // list of radios sent again, as a search would (Setup shows them; nothing else asks).
     let network = |c: &crate::config::Config| c.sources.iter().filter_map(crate::radio::on_network).map(|n| (n.kind, n.server.to_lowercase())).collect::<Vec<_>>();
     if network(old) != network(new) {
-        // (Named anew again meanwhile: that list is the one sent.)
-        let (hub, sources, me) = (ctx.hub.clone(), new.sources.clone(), ctx.radios_asked.begin());
-        std::thread::spawn(move || {
-            let radios = crate::radio::radios(false, &sources, true);
-            if me.is_newest() {
-                crate::runtime::publish(&hub, radios);
-            }
-        });
+        let (hub, sources, list) = (ctx.hub.clone(), new.sources.clone(), ctx.radios_asked.begin(crate::radio::Look { ask: true, ..Default::default() }));
+        std::thread::spawn(move || list.tell(&hub, &sources));
     }
     // What a system deleted had taken from RadioReference goes with it.
     ctx.radioreference.forget_removed(&ctx.db, new);
@@ -2120,10 +2114,17 @@ async fn command(ctx: &Arc<Ctx>, cmd: Command, listen: &mut Option<Listen>, subs
             let _ = tokio::task::spawn_blocking(move || ctx2.stop_recording()).await;
             None
         }
-        c @ (Command::ListRadios | Command::FindRadios) => {
+        // (Quick, and answered to this connection alone: the others' lists may have what a search found.)
+        Command::ListRadios => {
             let sources = ctx.config.lock().unwrap().sources.clone();
-            let search = matches!(c, Command::FindRadios);
-            tokio::task::spawn_blocking(move || crate::radio::radios(search, &sources, search)).await.ok()
+            tokio::task::spawn_blocking(move || crate::radio::radios(false, &sources, false)).await.ok()
+        }
+        // (Every connection's, the one that asks among them: one begun meanwhile takes its place.)
+        Command::FindRadios => {
+            let list = ctx.radios_asked.begin(crate::radio::Look { search: true, ask: true });
+            let (hub, sources) = (ctx.hub.clone(), ctx.config.lock().unwrap().sources.clone());
+            let _ = tokio::task::spawn_blocking(move || list.tell(&hub, &sources)).await;
+            None
         }
         Command::Quit => {
             let ctx2 = ctx.clone();

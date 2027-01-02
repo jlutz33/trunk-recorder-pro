@@ -48,6 +48,16 @@ pub fn data_dir() -> PathBuf {
     DATA_DIR.get().cloned().unwrap_or_else(crate::config::config_dir)
 }
 
+/// Where calls held back from plugins are kept ([`crate::plugins::hold`]).
+pub fn plugin_hold() -> PathBuf {
+    data_dir().join("plugin-hold")
+}
+
+/// Where the screenshots of interfaces to install are kept, once fetched ([`crate::interfaces`]).
+pub fn interface_screenshots() -> PathBuf {
+    data_dir().join("interface-screenshots")
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

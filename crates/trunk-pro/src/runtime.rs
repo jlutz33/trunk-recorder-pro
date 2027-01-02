@@ -249,8 +249,8 @@ pub struct Ctx {
     pub products: crate::products::Products,
     /// What's been taken from RadioReference, and what keeps failing ([`crate::radioreference`]).
     pub radioreference: crate::radioreference::Updates,
-    /// The lists of radios asked for as the config's radios on the network change ([`crate::server::apply_config`]).
-    pub radios_asked: crate::newest::Newest,
+    /// The lists of radios being made for every connection with control.
+    pub radios_asked: crate::radio::Listings,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
 }

@@ -70,7 +70,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 | `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. Each has its own queue, and a talkgroup's calls always go to the same one, so they're finished in the order they were saved. |
 | `plugin-<id>` + writer + stderr reader | per plugin process | Supervises one plugin child process, feeds its stdin, reads its stdout/stderr. `plugin-hold` keeps what plugin delays hold back. |
 | tokio runtime | pool | The axum web server; one task per WebSocket client, one listener per interface. |
-| `monitor`, `net-probe`, `spotlight`, `reach` | one each | Samples the computer and plugins every 2 s; TCP connectivity checks every 15 s; the Spotlight check of the recordings folder; once a minute, Tailscale and cloudflared asked what leads to the built-in interface ([`reach`](../../crates/trunk-pro/src/reach.rs)). |
+| `monitor`, `net-probe`, `spotlight`, `reach` | one each | Samples the computer and plugins every 2 s; TCP connectivity checks every 15 s; the Spotlight check of the recordings folder (where calls go in it); once a minute, Tailscale and cloudflared asked what leads to the built-in interface ([`reach`](../../crates/trunk-pro/src/reach.rs)). |
 | `stats-load`, `stats-store` | one each | Load/append stats rollups. |
 | `db-writer`, `db-backfill` | one each | The store's one writer; bringing the store up to date with the capture folder. |
 | `recent` | at start | With the store off: fill the live call list from the newest calls on disk. |
@@ -218,7 +218,9 @@ Stages in order. Thread in brackets.
    with "isn't answering" and the device refused until the stuck open ends, so one wedged radio
    doesn't hold up the others. The radios found are one record for every kind, `trunk_app::protocol::FoundRadio`
    (`kind`, `by`, `id`, `label`, `caps`…), which each driver's `found()` builds and `radio::radios` gathers into the
-   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. A driver
+   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. Those told to
+   every connection (a search, the config's network radios, a SoapyRemote server) go through `radio::Listings`: only the
+   newest begun is told, and it does what those it overtook were to. A driver
    writes a radio's id one way, for the list and for opening it (Airspy's `serial_id`, HackRF's `spec_serial` and
    `open_spec`), and a test of each holds what it lists to what its open takes (#419: a HackRF was opened by the
    whole spec its list gave, which its open refuses). Two facts
@@ -1471,7 +1473,9 @@ permission denied with who owns the nearest folder and who the app runs as and t
 `chown` to fix it, macOS privacy, read-only, full, not a folder, gone, and on Windows a folder
 under Program Files. The config, call store, logs, sign-in files, plugin and interface installs,
 held calls, IQ captures and the spool all say it that way; a caller adds only what's its own
-(an install: that plugins go beside the config file). Left out on purpose: the cleanup of
+(an install: that plugins go beside the config file). What a kill in the middle of `write_atomic` leaves
+(`.config.json.<pid>-<n>.tmp`) is deleted at startup once it's an hour old, in the folders such files are written to
+(`clear_temporary`). Left out on purpose: the cleanup of
 temporary files (best effort) and the developer tools' own output paths.
 
 **Folders** (`folder.rs`). Every file of a call goes into the recordings folder (or the spool)
@@ -1479,8 +1483,9 @@ through its `Folder`: `write`, `prepare` (an encoder's output) and `move_in` (ou
 Each is also checked with a file of its own (`probe`: written, synced, deleted) at startup and when
 its path changes (`apply_config`, on a thread of its own, since a network share can hang; the new
 place's check doesn't wait for the old one's, whose answer is then dropped: `newest::Newest`). The
-recordings folder is checked where calls go: each system's leading folders of plain text in its
-file name format (`call_folders`: `p25/` of `p25/{short_name}/…`), the folder itself only when a
+recordings folder is checked where calls go: the leading folders of plain text in the file name format of
+each system that's on (`call_folders`: `p25/` of `p25/{short_name}/…`; `Folder::dirs`, which the Spotlight check goes by
+too; `Folder::put` sets them and the path together), the folder itself only when a
 format starts with a token, so a folder locked against writes with shares mounted in it isn't
 reported (#447); after
 that the calls' own writes are the check, and the first one that works says it's back. Checks and
@@ -2418,9 +2423,9 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 |---|---|
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `found`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
 | Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level) |
-| Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
+| Control access only | `radios`, `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
 | Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
-| The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
+| The sender only | `configSaved`, `radios` (`listRadios`'s), `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 
 Nothing is computed for a topic nobody watches.

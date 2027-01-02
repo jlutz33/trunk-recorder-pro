@@ -33,6 +33,10 @@ a clock of your own: go by `last`.
 
 ### Interfaces and apps
 
+**What `findRadios` finds goes to every connection with control access**, not to the one that asked alone, so a `radios` message can
+come without asking (it could already, as the config changed). Take each as the list now. If the config changes or a SoapyRemote server is
+found during a search, the one list that follows has both. `listRadios` is answered to its sender, as before.
+
 **Recording rules have `normalizeBy`** ([`recording`](../configuration/recording.md)), the top level's and each system's: `call` (as it was)
 or `transmission`, what `normalizeAudio` brings to one loudness by itself. An app that writes the rules keeps it. Nothing else has to change.
 
