@@ -3,6 +3,7 @@
 use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use block2::Block;
 use dispatch2::DispatchQueue;
@@ -25,6 +26,10 @@ use crate::runtime::Ctx;
 /// The icon follows the recorder this often, s.
 const EVERY_S: f64 = 1.0;
 
+/// A download that macOS hasn't shown a notification of is offered to it again this often: its notifications were
+/// off for the app, or the user hasn't said yet whether it may.
+const OFFERS: Duration = Duration::from_secs(60);
+
 /// The application is running (else there's no main thread to ask, [`show`]).
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -38,7 +43,7 @@ thread_local! {
 pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
     let Some(mtm) = MainThreadMarker::new().filter(|_| super::in_app()) else { return serve() };
     let app = NSApplication::sharedApplication(mtm);
-    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default() });
+    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default(), offered: Cell::default() });
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&delegate.main_menu()));
     // (Read first: placing it reads the config too, for the name.)
@@ -95,6 +100,8 @@ struct Ivars {
     shown: RefCell<Option<(Mark, Option<String>)>>,
     /// AppKit was told to wait for the server's end.
     leaving: Cell<bool>,
+    /// macOS was last offered a download to announce.
+    offered: Cell<Option<Instant>>,
     done: Cell<bool>,
 }
 
@@ -178,9 +185,14 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: &NSTimer) {
             self.refresh();
-            if let Some((title, text, version)) = self.ivars().recorder.to_announce() {
-                self.ivars().recorder.announced(&version);
-                notify::show(title, text);
+            // (Announced once macOS has taken it, not once it's asked: it may say no, until the user lets it.)
+            let due = self.ivars().offered.get().is_none_or(|t| t.elapsed() >= OFFERS);
+            if let Some((title, text, version)) = self.ivars().recorder.to_announce().filter(|_| due) {
+                self.ivars().offered.set(Some(Instant::now()));
+                notify::show(title, text, move || {
+                    let version = version.clone();
+                    on_main(move |d| d.ivars().recorder.announced(&version));
+                });
             }
         }
 

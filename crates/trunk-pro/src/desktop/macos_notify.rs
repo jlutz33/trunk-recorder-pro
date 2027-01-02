@@ -1,5 +1,7 @@
 //! macOS's notifications (the UserNotifications framework), of which the app has one: a newer release's download.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use block2::{Block, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool};
@@ -51,14 +53,21 @@ pub fn told_to(delegate: &NSObject) {
     unsafe { msg_send![&center(), setDelegate: delegate] }
 }
 
-/// Show `title` and `text`. The first time, macOS asks the user whether the app may; not being allowed is their answer.
-pub fn show(title: String, text: &'static str) {
+/// Show `title` and `text`, and call `shown` once macOS has taken it. The first time, macOS asks the user whether the
+/// app may; while it may not, nothing is shown, which is said once.
+pub fn show(title: String, text: &'static str, shown: impl Fn() + Send + 'static) {
+    static SAID: AtomicBool = AtomicBool::new(false);
     let allowed = RcBlock::new(move |yes: Bool, why: *mut NSError| {
-        // SAFETY: an error, or null, that lives as long as the call.
-        match unsafe { why.as_ref() } {
-            _ if yes.as_bool() => add(&title, text),
-            Some(e) => log::warn!("{title}. macOS didn't show that: {}", e.localizedDescription()),
-            None => log::info!("{title}. The app's notifications are off in macOS"),
+        if yes.as_bool() {
+            add(&title, text);
+            return shown();
+        }
+        if !SAID.swap(true, Ordering::Relaxed) {
+            // SAFETY: an error, or null, that lives as long as the call.
+            match unsafe { why.as_ref() } {
+                Some(e) => log::warn!("{title}. macOS didn't show that: {}", e.localizedDescription()),
+                None => log::info!("{title}. The app's notifications are off in macOS"),
+            }
         }
     });
     // SAFETY: the options, and a block of the arguments the method says, which it copies.
