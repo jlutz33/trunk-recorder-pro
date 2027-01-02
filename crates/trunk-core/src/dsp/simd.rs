@@ -37,7 +37,7 @@
 //! The multi-symbol detector (`msd.rs`) is the exception: one macro makes its
 //! two copies, since forcing its helpers inline made its portable code slower.
 //!
-//! FFTs are the one step that doesn't compute the same on every CPU. rustfft
+//! FFTs don't compute the same on every CPU. rustfft
 //! has its own code for NEON, SSE4.1 and AVX, each a different arrangement of
 //! the same sums, so each rounds differently, which on a weak signal is now
 //! and then a bit read the other way. Every FFT
@@ -45,8 +45,8 @@
 //! them all: rustfft's fastest for this CPU, or with `TRUNK_PRO_FFT=plain` its
 //! plain code, which is the same arithmetic everywhere and much slower (a
 //! replay takes 60 to 180 % more instructions). The corpus runs on the plain
-//! code (`tool corpus run`), so its expected output is the same on every
-//! computer.
+//! code (`tool corpus run`), so its expected output doesn't move with the
+//! CPU's FFT code.
 
 use std::sync::Arc;
 
@@ -209,7 +209,7 @@ mod tests {
     }
 
     /// The plain choice is rustfft's scalar code, bit for bit, at the sizes the
-    /// channelizer and the vocoders use: what makes a decode the same on every CPU.
+    /// channelizer and the vocoders use: what keeps the CPU's FFT code out of a decode.
     #[test]
     fn a_plain_fft_is_the_scalar_one() {
         for n in [96, 256, 1024, 1536] {

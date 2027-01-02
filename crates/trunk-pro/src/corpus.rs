@@ -879,7 +879,7 @@ fn bless_if(o: &RunOptions, e: &Entry, expected_dir: &Path, result: &str, got: &
 /// that, and compare it with what's expected: how many failed or regressed.
 ///
 /// FFTs take the plain code here and in each replay, so what's decoded, and so
-/// the expected output, is the same on every computer; rustfft's code for each
+/// the expected output, doesn't depend on the CPU's FFT code; rustfft's code for each
 /// CPU rounds its own way (`trunk_core::dsp::simd`). `TRUNK_PRO_FFT` set to
 /// anything but `plain` runs the CPU's instead.
 fn run_all(o: &RunOptions, cache: &Path, entries: &[&Entry], out: &Path) -> Result<usize, String> {

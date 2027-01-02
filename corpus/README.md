@@ -16,8 +16,8 @@ doesn't have from `iq.trunkrecorder.pro`.
 `corpus-report-<n>` artifact for 90 days: the nightly run (06:23 UTC, every capture) and pull requests touching
 `trunk-core`, `trunk-app` or `corpus/` (the voice and control tiers).
 
-A run gives the same results on every computer: it plans its FFTs on rustfft's plain code, since the code rustfft has
-for each kind of CPU rounds its own way ([testing.md](../docs/developer/testing.md#the-corpus)). So bless on whatever
+A run plans its FFTs on rustfft's plain code, since the code rustfft has for each kind of CPU rounds its own way and
+moved frames between computers ([testing.md](../docs/developer/testing.md#the-corpus)). So bless on whatever
 computer you have.
 
 | Result | Meaning | Fails CI |
