@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Clip, SystemDot, useWidth } from "./charts.tsx";
+import { calleeOf, calleeText } from "./callee.ts";
 import { formatMhz } from "./fmt.ts";
 import type { CallView, Spectrum } from "./protocol.ts";
 
@@ -197,8 +198,8 @@ export function Waterfall(props: { radio: Spectrum | undefined; label?: string; 
   const sites = props.ccs.filter((m) => !m.faint && inView(pos(m.hz)));
   const adjacent = props.ccs.filter((m) => m.faint && inView(pos(m.hz)));
   const calls = props.calls.filter((c) => inView(pos(c.freqHz)));
-  const callText = (c: CallView) => String(c.alphaTag || c.patched?.find((t) => t.alphaTag)?.alphaTag || c.talkgroup);
-  const callTip = (c: CallView) => `${c.systemName} · TG ${c.talkgroup}${c.alphaTag ? ` (${c.alphaTag})` : ""}`;
+  const callText = (c: CallView) => String(c.alphaTag || c.patched?.find((t) => t.alphaTag)?.alphaTag || (c.unitToUnit ? calleeText(calleeOf(c)) : c.talkgroup));
+  const callTip = (c: CallView) => `${c.systemName} · ${calleeText(calleeOf(c))}${c.alphaTag ? ` (${c.alphaTag})` : ""}`;
   const sitePlaces = stackLabels(sites.map((m) => ({ at: pos(m.hz), px: labelPx(m.label) })), width, SITE_ROWS);
   const callPlaces = stackLabels(calls.map((c) => ({ at: pos(c.freqHz), px: labelPx(callText(c)) + (props.multi ? 12 : 0) })), width, CALL_ROWS);
   // What hovering a line says: the readout does (the markers don't take the pointer).

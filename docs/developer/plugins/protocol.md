@@ -339,7 +339,7 @@ Every field but `request` is optional, and each narrows the calls:
 | Field | |
 |---|---|
 | `system` | A system's short name (its sites' old names count as it). Talkgroup and radio numbers are a system's own: without one, each system's |
-| `talkgroup` | Calls on it |
+| `talkgroup` | Calls on it: not private calls to the radio with its number |
 | `unit` | Calls that radio talked on |
 | `from`, `to` | Unix ms: calls that started at or after `from`, and before `to` |
 | `cursor` | The last page's `next`, for the page after it |

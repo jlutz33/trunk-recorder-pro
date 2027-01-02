@@ -664,6 +664,11 @@ export interface RecordingRules {
   minTransmissionS: number;
   /** Bring every call's speech to the same loudness. */
   normalizeAudio: boolean;
+  /**
+   * What has a gain of its own then: "call" (the default: its talkers keep their levels against each other), or
+   * "transmission" (each transmission in it, and each page or other pattern of tones).
+   */
+  normalizeBy: NormalizeBy;
   /** Then raise or lower digital calls, dB (digitalLevels). */
   digitalLevelDb: number;
   /** Then raise or lower analog calls, dB (analogLevels). */
@@ -699,6 +704,9 @@ export interface RecordingRules {
 }
 
 export type RecordingOverride = Partial<RecordingRules>;
+
+/** What is brought to one loudness by itself ({@link RecordingRules.normalizeBy}). */
+export type NormalizeBy = "call" | "transmission";
 
 /** What can play decoded voice ({@link RecordingRules.vocoder}, {@link RecordingRules.ambeVocoder}). */
 export type VocoderName = "standard" | "radio" | "enhanced" | "mbelib";
@@ -1384,7 +1392,7 @@ export interface SourceStatus {
   opened?: OpenedRadio | null;
   /** Its frequency error, ppm (+: signals come in high), against `settings.ppm`: the median of its last control channel and call measurements; null until measured. */
   errorPpm?: number | null;
-  /** Voice channels opened on it this run, and conventional calls begun on it. */
+  /** Voice channels opened on it this run: a trunked call opens one unless its channel is open already (another slot's call), and each conventional call counts as one. */
   voiceChannels?: number;
   /** Nothing the config lists needs it (other sources reach all it does, or it was placed alongside them) and no call has used it this run: it can probably be removed. */
   unused?: boolean;
@@ -1691,6 +1699,8 @@ export interface DroppedCall {
   system: string;
   site?: string;
   talkgroup: number;
+  /** `talkgroup` is a radio, not a group: a private call to it. Absent: a group's. */
+  unitToUnit?: boolean;
   /** Its talkgroup's name ("": none). */
   alphaTag: string;
   freqHz: number;
@@ -2601,6 +2611,7 @@ export interface UnitFirstSeenEvent extends EventBase {
 export interface WatchersEvent extends EventBase {
   kind: "tgActive" | "unitActive" | "unitAffiliated" | "callVolume";
   system: string;
+  /** (None: `unitActive` of a private call.) */
   talkgroup?: number;
   unit?: number;
   units?: number[];
@@ -3044,10 +3055,13 @@ export interface RadioResultBody {
  */
 export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText" | "macIcon";
 
-/** One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups'. Neither: every call. */
+/** One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups', or the private calls to one of its radios. None: every call. */
 export interface ListenFilter {
   system?: number | null;
+  /** A talkgroup: not a private call to the radio of its number. */
   talkgroup?: number | null;
+  /** `talkgroup` is a radio: the private calls to it, as a call says it. */
+  unitToUnit?: boolean;
 }
 
 /** A gain as set: each knob (`lna`, `mixer`, `vga`, `amp`, `pga`; `step`: an Airspy table's; `gain`: the overall dB) and its value. */
@@ -3345,7 +3359,7 @@ export type FromRecorder =
   | { type: "mdcUnits"; system: string; units: number[] }
   /** Which key containers are unlocked, after an unlock, a lock or a config change. */
   | { type: "keys"; sources: LockableKeys[] }
-  /** Every radio found, of every kind (to control connections), and each driver's state (null: the browser build, which has no drivers). Answers listRadios and findRadios; sent again when the radios on the network change. */
+  /** Every radio found, of every kind (to control connections), and each driver's state (null: the browser build, which has no drivers). Answers listRadios (to its sender) and findRadios (to every control connection); sent again when the radios on the network change. */
   | { type: "radios"; radios: FoundRadio[]; drivers: Drivers | null }
   | ({ type: "state" } & PhaseState)
   /** The config, and its version: what an edit of it (setConfig) is sent with. */
@@ -3471,7 +3485,7 @@ export type ToRecorder =
   | { type: "stop" }
   /** List the radios found (no USRP or SoapySDR search, no radio on the network asked): answered with `radios`. */
   | { type: "listRadios" }
-  /** Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the sources name: answered with `radios` (a search can take seconds). */
+  /** Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the sources name: every control connection is told what's found, as `radios` (a search can take seconds). */
   | { type: "findRadios" }
   /** A folder's subfolders, for the folder picker ("" = the home folder). */
   | { type: "listDir"; path: string }
@@ -3547,7 +3561,7 @@ export type ToRecorder =
   | { type: "subscribe"; topics: Topic[] }
   /** The history of series (names, or prefixes ending in `*`) over `range` back from now, or `from`–`to` (Unix s), in about `points` points. */
   | { type: "statsQuery"; id: number; series: string[]; range?: StatsRange; from?: number; to?: number; points?: number }
-  /** Recorded calls from the call store, newest first (by start, then path): by system (its short name), talkgroup and radio (a system's own: without one, each system's), and start time (Unix ms, `from` inclusive to `to` exclusive); `cursor`: the last page's `next`; `limit` 1..500 (100). */
+  /** Recorded calls from the call store, newest first (by start, then path): by system (its short name), talkgroup (not private calls to the radio of its number) and radio (a system's own: without one, each system's), and start time (Unix ms, `from` inclusive to `to` exclusive); `cursor`: the last page's `next`; `limit` 1..500 (100). */
   | { type: "callsQuery"; id: number; system?: string; talkgroup?: number; unit?: number; from?: number; to?: number; cursor?: string; limit?: number; path?: string }
   /** Press plugin `plugin`'s button `action` on `value` (the settings object it's on, as edited). */
   | { type: "pluginAction"; id: number; plugin: string; action: string; value: unknown }

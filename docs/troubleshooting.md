@@ -42,8 +42,9 @@ Other things that stop it at start, each with its message:
 | `--ui <folder>: no index.html there` | Point `--ui` at a folder with an `index.html` |
 | `Interface <id>: can't serve it on port <n>: …` | Another program has the port (or it's below 1024): pick another in Setup > Interfaces |
 
-Started from Finder, Explorer or a desktop launcher, these show as a dialog (macOS) or a
-notification (Linux) titled "Trunk Recorder Pro couldn't start".
+Started from Finder or a desktop launcher, these show as a dialog (macOS) or a notification (Linux),
+"Trunk Recorder Pro couldn't start". So they do as a dialog on Windows when it's started with an icon by the clock
+(`trunk-pro-launcher.exe`, or `--tray`).
 
 ### "Port 8080 is in use by another program"
 

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use trunk_core::dsp::inband::pattern::PatternKind;
 use trunk_core::dsp::AnalogTuning;
+use trunk_core::loudness::Normalize;
 pub use trunk_core::dsp::audio_in::Stereo;
 use trunk_core::p25::diversity::BankConfig;
 use trunk_core::trunk::{
@@ -1802,6 +1803,12 @@ impl KindInfo {
     pub fn site_lock(self) -> impl Iterator<Item = IdField> {
         self.site_fields.iter().copied().filter(|f| !f.own_field())
     }
+
+    /// Those of them that say whose network a site is on (P25: WACN and System ID; SmartNet and NXDN: System ID; DMR:
+    /// network; TETRA: MCC and network). None: this kind's sites don't say (EDACS, LTR).
+    pub fn network(self) -> impl Iterator<Item = IdField> {
+        self.site_lock().filter(|f| f.of_network())
+    }
 }
 
 choice! {
@@ -1875,6 +1882,17 @@ impl Vocoder {
             Vocoder::Enhanced => trunk_core::mbe::Profile::Enhanced,
             Vocoder::Mbelib => trunk_core::mbe::Profile::Mbelib,
         }
+    }
+}
+
+choice! {
+    /// What is brought to one loudness by itself ([`trunk_core::loudness`]).
+    pub enum NormalizeBy {
+        /// A call: its talkers keep their levels against each other.
+        #[default]
+        Call = "call",
+        /// Each transmission, and each page or other pattern of tones.
+        Transmission = "transmission",
     }
 }
 
@@ -2650,6 +2668,8 @@ recording! {
             /// Bring every call's speech to the same loudness (as Trunk
             /// Recorder's uploads were).
             pub normalize_audio: bool,
+            /// What has a gain of its own then: the whole call, or each transmission in it.
+            pub normalize_by: NormalizeBy,
             /// Then raise or lower digital / analog calls by this much, dB
             /// (Trunk Recorder's digitalLevels / analogLevels).
             pub digital_level_db: f64,
@@ -2970,6 +2990,7 @@ impl Default for Recording {
             min_transmission_s: 0.0,
             taps: Vec::new(),
             normalize_audio: true,
+            normalize_by: NormalizeBy::Call,
             digital_level_db: 0.0,
             analog_level_db: 0.0,
             denoise_db: 0,
@@ -3030,7 +3051,11 @@ impl Recording {
             keep_silent: self.keep_silent_calls,
             min_call_s: self.min_call_s,
             min_transmission_s: self.min_transmission_s,
-            normalize: self.normalize_audio,
+            normalize: match self.normalize_by {
+                _ if !self.normalize_audio => Normalize::Off,
+                NormalizeBy::Call => Normalize::Call,
+                NormalizeBy::Transmission => Normalize::Transmission,
+            },
             digital_gain_db: self.digital_level_db as f32,
             analog_gain_db: self.analog_level_db as f32,
             analog_denoise_db: self.denoise_db as f32,
@@ -4535,8 +4560,8 @@ impl Config {
 
     /// The trunked system a voice channel found on the air may be one of (`ours` says whose it is when it's set up):
     /// of its kind, in its band, with the code one of its sites sends (its NAC, colour code or RAN), as set or as
-    /// `heard` by the running recorder.
-    pub fn maybe_of(&self, r: &Reading, heard: &BTreeMap<SystemId, Vec<SiteIdentity>>) -> Option<&System> {
+    /// `heard` by the running recorder (what its sites say of themselves).
+    pub fn maybe_of(&self, r: &Reading, heard: &BTreeMap<SiteId, SiteIdentity>) -> Option<&System> {
         /// Near enough to one of a system's frequencies to be in its band, Hz.
         const BAND_HZ: f64 = 15e6;
         let (kind, false) = r.kind.system()? else { return None };
@@ -4553,7 +4578,7 @@ impl Config {
         its?;
         self.systems.iter().filter(|sys| Sdk::from(sys.kind) == kind).find(|sys| {
             let near = sys.sites.iter().any(|s| s.followed_hz(sys).into_iter().chain(s.voice_hz(sys)).any(|f| (f - r.freq_hz).abs() < BAND_HZ));
-            near && (sys.sites.iter().any(|s| set(s).contains(&its)) || heard.get(&sys.id).is_some_and(|ids| ids.iter().any(|x| of(x) == its)))
+            near && sys.sites.iter().any(|s| set(s).contains(&its) || heard.get(&s.id).is_some_and(|x| of(x) == its))
         })
     }
 
@@ -5332,9 +5357,10 @@ fn system_kinds_ts() -> String {
         let i = k.info();
         let fields: Vec<String> = i.site_fields.iter().copied().map(field).collect();
         let lock: Vec<String> = i.site_lock().map(field).collect();
+        let network: Vec<String> = i.network().map(|f| format!("\"{}\"", f.key())).collect();
         ts += &format!(
-            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, codecs: [{}], shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}] }},\n",
-            k.name(), i.label, i.choice, i.watched, codecs(i.codecs), i.shareable, i.listen_s, fields.join(", "), lock.join(", ")
+            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, codecs: [{}], shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}], network: [{}] }},\n",
+            k.name(), i.label, i.choice, i.watched, codecs(i.codecs), i.shareable, i.listen_s, fields.join(", "), lock.join(", "), network.join(", ")
         );
     }
     ts += "} as const;\n\nexport type SystemKind = keyof typeof SYSTEM_KINDS;\n";
@@ -5404,7 +5430,7 @@ mod tests {
         assert_eq!(maybe(&read(154e6, "nxdn", serde_json::json!({ "nxdn": { "rate": "nxdn96", "ran": 5, "system": null, "site": null } })), &none).as_deref(), Some("nxdn"));
         let p25 = |kind| read(853e6, kind, serde_json::json!({ "identity": { "nac": 0x293 } }));
         assert_eq!(maybe(&p25("p25"), &none), None);
-        let heard = BTreeMap::from([(c.systems[0].id, vec![SiteIdentity { nac: Some(0x293), ..Default::default() }])]);
+        let heard = BTreeMap::from([(c.systems[0].sites[0].id, SiteIdentity { nac: Some(0x293), ..Default::default() })]);
         assert_eq!([p25("p25"), p25("control"), p25("fm")].map(|r| maybe(&r, &heard)), [Some("p25".into()), None, None]);
     }
 
@@ -5493,6 +5519,29 @@ mod tests {
         assert_eq!(Recording::default().denoise_db, 0, "off unless asked");
         let mut far = Config::from_json(r#"{ "recording": { "denoiseDb": 40 } }"#).unwrap();
         assert!(!far.hold_to_limits().is_empty() && far.recording.denoise_db == 30);
+    }
+
+    /// What is levelled by itself: the whole call, as it always was, unless asked for; each system's own wins, and
+    /// whether calls are levelled at all is as it was.
+    #[test]
+    fn calls_are_levelled_whole_unless_asked() {
+        let rules = |recording: &str| {
+            let json = format!(r#"{{ {recording} "systems": [{{ "shortName": "a", "sites": [{{ "controlChannelsHz": [851012500] }}] }}, {{ "shortName": "b", "sites": [{{ "controlChannelsHz": [851512500] }}], "recording": {{ "normalizeBy": "transmission" }} }}],
+                "conventional": [{{ "shortName": "c", "recording": {{ "normalizeBy": "call" }}, "channels": [{{ "freqHz": 155000000 }}] }}] }}"#);
+            let c = Config::from_json(&json).unwrap();
+            c.engine_config(0.0, &Default::default()).systems.iter().map(|s| s.save.normalize).collect::<Vec<_>>()
+        };
+        use Normalize::*;
+        // Configs from before there was a choice.
+        assert_eq!(rules(""), [Call, Transmission, Call]);
+        assert_eq!(rules(r#""recording": { "normalizeAudio": true },"#), [Call, Transmission, Call]);
+        assert_eq!(rules(r#""recording": { "normalizeAudio": false },"#), [Off; 3]);
+        assert_eq!(rules(r#""recording": { "normalizeBy": "Transmission" },"#), [Transmission, Transmission, Call]);
+        assert!(Config::from_json(r#"{ "recording": { "normalizeBy": "talker" } }"#).is_err());
+        // Saved and read again, a system's own is its own.
+        let c = Config::from_json(r#"{ "systems": [{ "shortName": "a", "recording": { "normalizeBy": "transmission" }, "sites": [{ "controlChannelsHz": [851012500] }] }] }"#).unwrap();
+        let saved = serde_json::to_value(&c).unwrap();
+        assert_eq!((&saved["recording"]["normalizeBy"], &saved["systems"][0]["recording"]["normalizeBy"]), (&"call".into(), &"transmission".into()));
     }
 
     /// How decoded voice sounds is each system's, trunked or conventional: the Recording tab's where it says nothing.

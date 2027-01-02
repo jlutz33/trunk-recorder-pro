@@ -1,17 +1,16 @@
 //! A system's sites as somewhere else lists them (RadioReference, a directory, a sites file): which of yours each is
-//! ([`sites_listed`]), for the import dialog too, and taking the names they have there ([`Config::name_sites`]).
+//! ([`sites_listed`]), for the import dialog too, which system of yours it is ([`system_listed`]), and taking the names
+//! they have there ([`Config::name_sites`]). And where a site heard on the air belongs ([`home_of`]).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use trunk_core::identify::same_signal;
 use trunk_core::trunk::{IdField, Identity, Origin, SiteId, SystemId};
 use trunk_recorder_plugin::SiteIdentity;
 
 use crate::config::{Config, System, SystemKind};
 use crate::radioreference::{RrSite, SiteNamed};
-
-/// Two frequencies written for one channel are this near, Hz.
-const SAME_CHANNEL_HZ: f64 = 100.0;
 
 /// A site as somewhere else lists it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,7 +39,7 @@ pub struct ListedSite {
 pub fn sites_listed(sys: &System, heard: &BTreeMap<SiteId, SiteIdentity>, listed: &[ListedSite]) -> Vec<Option<usize>> {
     let mine: Vec<Vec<Identity>> = sys.sites.iter().map(|s| [Some(&s.expect), heard.get(&s.id)].into_iter().flatten().map(Identity::of_site).filter(|id| id.site().is_some()).collect()).collect();
     let theirs: Vec<Identity> = listed.iter().map(|l| Identity::of_site(&SiteIdentity { nac: None, ..l.expect })).collect();
-    let has = |list: &[f64], hz: f64| list.iter().any(|&f| (f - hz).abs() < SAME_CHANNEL_HZ);
+    let has = |list: &[f64], hz: f64| list.iter().any(|&f| same_signal(f, hz));
     let by_address = |i: usize, k: usize| mine[i].iter().any(|id| id.same_site(&theirs[k]));
     let another = |i: usize, k: usize| !mine[i].is_empty() && theirs[k].site().is_some() && !by_address(i, k);
     // The one site listed with a frequency, as a control channel or as any.
@@ -73,25 +72,43 @@ pub fn sites_listed(sys: &System, heard: &BTreeMap<SiteId, SiteIdentity>, listed
 /// those of its `kind`: the system and the site by place, or a system with no such site yet. None: a system you don't
 /// have. `heard`: what the running sites say of themselves.
 ///
-/// Its system is the one whose network it says (P25: WACN and System ID; SmartNet and NXDN: System ID; TETRA: MCC and
-/// network); else one that nothing it says is against, that has the
-/// site: by its System ID and address, or a control channel ([`sites_listed`]).
+/// In this order, for one network may be set up as several systems, a site each:
+///
+/// 1. a system of the network it says ([`crate::config::KindInfo::network`]) that has the site ([`sites_listed`]);
+/// 2. one that nothing it says is against, that has the site: by its System ID and address, or a control channel (for a
+///    site listed with none marked, a frequency yours listens to);
+/// 3. a system of its network, which doesn't have the site yet.
 pub fn home_of(systems: &[System], heard: &BTreeMap<SiteId, SiteIdentity>, kind: SystemKind, site: &ListedSite) -> Option<(usize, Option<usize>)> {
-    let network: Vec<IdField> = kind.info().site_lock().filter(|f| matches!(f, IdField::Wacn | IdField::SysId | IdField::Mcc | IdField::Network)).collect();
+    let network: Vec<IdField> = kind.info().network().collect();
     let its = Identity::of_site(&site.expect);
     let of_kind = || systems.iter().enumerate().filter(|(_, s)| s.kind == kind);
     let said = |s: &System| -> Vec<Identity> { s.sites.iter().flat_map(|x| [Some(&x.expect), heard.get(&x.id)]).flatten().map(Identity::of_site).collect() };
     let agrees = |id: &Identity, f: IdField| its.get(f).is_some() && its.get(f) == id.get(f);
     let which = |s: &System| sites_listed(s, heard, std::slice::from_ref(site))[0];
-    if let Some((k, s)) = of_kind().find(|(_, s)| !network.is_empty() && said(s).iter().any(|id| network.iter().all(|&f| agrees(id, f)))) {
-        return Some((k, which(s)));
-    }
-    of_kind().find_map(|(k, s)| {
+    let on_network = |s: &System| !network.is_empty() && said(s).iter().any(|id| network.iter().all(|&f| agrees(id, f)));
+    let shares = |s: &System| {
+        let marked = !site.control_channels_hz.is_empty();
+        let theirs = if marked { &site.control_channels_hz } else { &site.unmarked_hz };
+        s.sites.iter().flat_map(|x| if marked { x.control_channels_hz.clone() } else { x.followed_hz(s) }).any(|f| theirs.iter().any(|&g| same_signal(f, g)))
+    };
+    let may_be = |s: &System| {
         let ids = said(s);
-        let shares = s.sites.iter().flat_map(|x| &x.control_channels_hz).any(|f| site.control_channels_hz.iter().any(|g| (f - g).abs() < SAME_CHANNEL_HZ));
-        let may_be = ids.iter().all(|id| its.conflict(id, &network).is_none()) && (shares || ids.iter().any(|id| agrees(id, IdField::SysId) || agrees(id, IdField::Network)));
-        may_be.then(|| which(s)).flatten().map(|i| (k, Some(i)))
-    })
+        ids.iter().all(|id| its.conflict(id, &network).is_none()) && (shares(s) || ids.iter().any(|id| agrees(id, IdField::SysId) || agrees(id, IdField::Network)))
+    };
+    let having = |is: &dyn Fn(&System) -> bool| of_kind().filter(|(_, s)| is(s)).find_map(|(k, s)| which(s).map(|i| (k, Some(i))));
+    having(&on_network).or_else(|| having(&may_be)).or_else(|| of_kind().find(|(_, s)| on_network(s)).map(|(k, _)| (k, None)))
+}
+
+/// Which of `systems`, by place, is the system of `kind` that somewhere else lists with these sites: the one that the
+/// most of them are sites of, or else belong in ([`home_of`]). None: one you don't have.
+pub fn system_listed(systems: &[System], heard: &BTreeMap<SiteId, SiteIdentity>, kind: SystemKind, listed: &[ListedSite]) -> Option<usize> {
+    let mut of: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+    for (k, site) in listed.iter().filter_map(|l| home_of(systems, heard, kind, l)) {
+        let n = of.entry(k).or_default();
+        *n = (n.0 + usize::from(site.is_some()), n.1 + 1);
+    }
+    // (Of equals, the first.)
+    of.into_iter().rev().max_by_key(|x| x.1).map(|x| x.0)
 }
 
 impl Config {
@@ -226,6 +243,39 @@ mod tests {
             assert_eq!(at(of(0x2d1c, Some(3))), None, "{name}: another system");
         }
         assert_eq!(home_of(&[sys("edacs", id(1, 3), &[857e6])], &none, SystemKind::Edacs, &l(id(1, 3), &[858e6])), None, "EDACS says no network");
+        // One network set up as two systems, a site each: the one that has the site, wherever it is among them, as set,
+        // as heard, or known by its control channel alone; a site neither has is the first's.
+        let (a, b) = (sys("p25", full(1, 1), &[857e6]), sys("p25", full(1, 2), &[859e6]));
+        let two = [a.clone(), b.clone()];
+        assert_eq!(p25(&two, &none, l(full(1, 2), &[858e6])), Some((1, Some(0))), "the second's site");
+        assert_eq!(p25(&[b, a.clone()], &none, l(full(1, 2), &[858e6])), Some((0, Some(0))), "listed first");
+        assert_eq!(p25(&two, &none, l(full(1, 3), &[858e6])), Some((0, None)), "neither's");
+        assert_eq!(p25(&[a, sys("p25", any(), &[859e6])], &none, l(full(1, 2), &[859e6])), Some((1, Some(0))), "with no site lock, on its channel");
+        // A control channel typed by hand is as near as a signal is to itself, no nearer.
+        assert_eq!(p25(&unlocked, &none, l(any(), &[857_002_500.0])), Some((0, Some(0))));
+        assert_eq!(p25(&unlocked, &none, l(any(), &[857_006_250.0])), None, "the next channel");
+    }
+
+    /// Which of yours a system listed elsewhere is: the one most of its sites are of.
+    #[test]
+    fn which_of_your_systems_a_list_is_of() {
+        let full = |site| SiteIdentity { wacn: Some(0xbee00), sys_id: Some(0x954), ..id(1, site) };
+        let sys = |kind: &str, sites: serde_json::Value| -> System { serde_json::from_value(json!({ "type": kind, "sites": sites })).unwrap() };
+        let l = |expect: SiteIdentity, ccs: &[f64], others: &[f64]| ListedSite { expect, control_channels_hz: ccs.to_vec(), unmarked_hz: others.to_vec(), ..Default::default() };
+        let none = BTreeMap::new();
+        let mine = [sys("p25", json!([{ "expect": full(1) }])), sys("p25", json!([{ "expect": full(2) }, { "controlChannelsHz": [853e6] }]))];
+        let of = |listed: &[ListedSite]| system_listed(&mine, &none, SystemKind::P25, listed);
+        assert_eq!(of(&[l(full(1), &[], &[]), l(full(2), &[], &[]), l(full(3), &[853e6], &[])]), Some(1), "two of its sites to one");
+        assert_eq!(of(&[l(full(1), &[], &[]), l(full(2), &[], &[])]), Some(0), "one each: the first");
+        assert_eq!(of(&[l(full(7), &[], &[])]), Some(0), "no site of it, its network");
+        assert_eq!(of(&[l(id(1, 7), &[], &[853e6])]), Some(1), "none marked: a frequency yours listens to");
+        assert_eq!(of(&[l(id(1, 7), &[854e6], &[853e6])]), None, "marked, and it isn't yours");
+        assert_eq!(of(&[]), None);
+        // By their System ID alone, and by a channel table.
+        let sn = [sys("smartnet", json!([{ "expect": { "sysId": 0x2d1b } }]))];
+        assert_eq!(system_listed(&sn, &none, SystemKind::Smartnet, &[l(SiteIdentity { sys_id: Some(0x2d1b), ..Default::default() }, &[857e6], &[])]), Some(0));
+        let ltr = [sys("ltr", json!([{ "lcnTableHz": { "1": 461e6 } }]))];
+        assert_eq!(system_listed(&ltr, &none, SystemKind::Ltr, &[l(SiteIdentity::default(), &[], &[461e6, 462e6])]), Some(0));
     }
 
     /// RadioReference names the sites that have no name, and renames those it named; never one you named (typed, or of

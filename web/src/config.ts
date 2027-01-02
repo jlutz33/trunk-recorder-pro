@@ -23,11 +23,11 @@ export const kindLabel = (type: System["type"] | undefined) => SYSTEM_KINDS[type
 import { readUnitNamesFile } from "./units.ts";
 import { fromNow, nameSite } from "./origins.ts";
 import { hostOf } from "./pluginSettings.ts";
-import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSiteName, freeSourceId, sourceNames, usableHalfWidth, fccKey, hzOf, siteAgrees, type RadioPick } from "./rules.ts";
+import { defaultConfig, defaultTalkgroups, folderProblem, parseChannelCsv, radioPicks, rateFor, readConfig, receivers, freeSiteName, freeSourceId, sourceNames, usableHalfWidth, fccKey, hzOf, siteAgrees, type HeardSites, type RadioPick } from "./rules.ts";
 
 // The recorder's rules, as it applies them (rules.ts):
 export { receivers, sourceInputs, sourceNames, channelsToCsv, defaultConfig, defaultTalkgroups, DEFAULT_GUARD_HZ, nameProblem, numberSystems, parseChannelCsv, placeSources, rateFor, rateOk, readConfig, resolvedCenters, sourceAdvice, sourceRates, startProblem, usableHalfWidth } from "./rules.ts";
-export type { Advice, AdviceScore, Heard, RadioPick, Unpickable } from "./rules.ts";
+export type { Advice, AdviceScore, Heard, HeardSites, RadioPick, Unpickable } from "./rules.ts";
 
 /** A new RTL-SDR's gain, dB (higher overloads its front end near strong transmitters). */
 export const RTL_DEFAULT_GAIN_DB = 25.4;
@@ -412,8 +412,8 @@ export function siteLockFields(sys: Pick<System, "type" | "nxdnType">): (keyof S
   return SYSTEM_KINDS[sys.type].siteLock.map((f) => f.key);
 }
 
-/** The fields of a site's address that say whose network it is on (P25: WACN and System ID; TETRA: MCC and network), of those a neighbour's states. */
-export const networkFields = (type: SystemKind): (keyof SiteIdentity)[] => SYSTEM_KINDS[type].siteLock.map((f) => f.key as keyof SiteIdentity).filter((k) => k === "wacn" || k === "sysId" || k === "mcc" || k === "network");
+/** The fields of a site's address that say whose network it is on (P25: WACN and System ID; TETRA: MCC and network), of those a neighbour's states: the recorder's KindInfo::network. */
+export const networkFields = (type: SystemKind): readonly (keyof SiteIdentity)[] => SYSTEM_KINDS[type].network;
 
 /** A system's type as written: "p25" for one this version doesn't know. */
 export function systemType(t: unknown): System["type"] {
@@ -649,11 +649,6 @@ export function shortNameFor(c: Config, id: SiteIdentity, smartnet = false): str
   return uniqueShortName(c, `sys${c.systems.length + 1}`);
 }
 
-/** Sites of one system: the same WACN and System ID (both known). */
-export function sameSystem(a: SiteIdentity, b: SiteIdentity): boolean {
-  return a.wacn != null && a.sysId != null && a.wacn === b.wacn && a.sysId === b.sysId;
-}
-
 /** Whether two carriers, Hz, are one signal: the recorder's rule (identify.rs, same_signal). */
 export const sameSignal = (a: number, b: number): boolean => Math.abs(a - b) < SAME_SIGNAL_HZ;
 
@@ -684,19 +679,27 @@ export function roaming(from: SiteIdentity, to: SiteIdentity): "intra-system" | 
   return from.sysId !== to.sysId || differs(from.network, to.network) || differs(from.mcc, to.mcc) ? "inter-system" : "intra-system";
 }
 
+/** What the running sites of `live` say of themselves: not one that hears another site (`mismatch`), which says who that is. The one gathering of it (the store's: `heardSites`). */
+export const sitesHeard = (live: SystemStatus[]): HeardSites => live.flatMap((y) => y.sites).filter((x) => !x.mismatch).map((x) => [x.siteId, x.identity]);
+
+/** The network `sys`'s sites are on: as its first site that's heard says (`heard`), else as its site locks do. {}: not known. */
+export function networkOf(sys: System, heard: HeardSites): SiteIdentity {
+  const says = new Map(heard);
+  const fields = networkFields(sys.type);
+  return [...sys.sites.flatMap((x) => says.get(x.id ?? 0) ?? []), ...sys.sites.map((x) => x.expect)].find((id) => fields.length > 0 && fields.every((f) => id[f] != null)) ?? {};
+}
+
 /**
  * Systems set up apart whose sites announce one system on the air (P25:
  * the same WACN and System ID; SmartNet, NXDN Type-C: the same System ID),
- * heard by the running recorder (`live`) or locked: each pair once, for
+ * heard by the running recorder or locked: each pair once, for
  * Setup to offer making them one.
  */
-export function sameOnTheAir(c: Config, live: SystemStatus[]): [System, System][] {
+export function sameOnTheAir(c: Config, heard: HeardSites): [System, System][] {
   const key = (sys: System): string | null => {
-    if (sys.type === "dmr" || (sys.type === "nxdn" && sys.nxdnType === "typeD")) return null;
-    const heard = live.find((y) => y.shortName === sys.shortName)?.sites.map((x) => x.identity) ?? [];
-    const ids: SiteIdentity[] = [...heard, ...sys.sites.map((x) => x.expect)];
-    const id = ids.find((i) => i.sysId != null && (sys.type !== "p25" || i.wacn != null));
-    return id ? `${sys.type}:${id.wacn ?? ""}.${id.sysId}` : null;
+    if (sys.type === "nxdn" && sys.nxdnType === "typeD") return null;
+    const id = networkOf(sys, heard);
+    return id.sysId != null ? `${sys.type}:${networkFields(sys.type).map((f) => id[f]).join(".")}` : null;
   };
   const keyed = c.systems.map((sys) => [sys, key(sys)] as const);
   const out: [System, System][] = [];

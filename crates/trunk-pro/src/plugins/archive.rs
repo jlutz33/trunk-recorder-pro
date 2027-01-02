@@ -540,14 +540,18 @@ impl Archive {
     }
 }
 
+/// Where the `ext` file of the call at `base` (and `spooled`) may be: the recordings folder, and the spool.
+pub(super) fn places<'a>(base: &'a Path, spooled: Option<&'a Path>, ext: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    [Some(base), spooled].into_iter().flatten().map(move |b| with_ext(b, ext))
+}
+
 /// Delete what isn't kept, and move what is out of the spool (into
 /// `folder`, which says when it can't be); (audio kept, JSON kept).
 fn settle(x: &Pending, folder: Option<&crate::folder::Folder>) -> (bool, bool) {
     let r = x.rules;
     let keep_all = x.keeps_every_file();
-    let at = with_ext;
-    let places = |ext: &str| [Some(at(&x.base, ext)), x.spooled.as_ref().map(|s| at(s, ext))].into_iter().flatten().collect::<Vec<_>>();
-    let m4a = places("m4a").iter().any(|p| p.exists());
+    let places = |ext| places(&x.base, x.spooled.as_deref(), ext);
+    let m4a = places("m4a").any(|p| p.exists());
     // One kind of audio kept and not there: the other in its place.
     let (keep_wav, keep_m4a) = (r.archive_wav || keep_all || (r.archive_m4a && !m4a), r.archive_m4a || keep_all || (r.archive_wav && !x.wav));
     let audio = r.archive_wav || r.archive_m4a || keep_all;
@@ -561,13 +565,13 @@ fn settle(x: &Pending, folder: Option<&crate::folder::Folder>) -> (bool, bool) {
                     log::warn!("Couldn't delete a call's file it isn't to keep: {e}");
                 }
             }
-        } else if let Some(s) = x.spooled.as_ref().map(|s| at(s, ext)).filter(|p| p.exists()) {
+        } else if let Some(s) = x.spooled.as_ref().map(|s| with_ext(s, ext)).filter(|p| p.exists()) {
             match folder {
                 Some(f) => {
-                    let _ = f.move_in(&s, &at(&x.base, ext));
+                    let _ = f.move_in(&s, &with_ext(&x.base, ext));
                 }
                 None => {
-                    if let Err(e) = crate::spool::move_file(&s, &at(&x.base, ext)) {
+                    if let Err(e) = crate::spool::move_file(&s, &with_ext(&x.base, ext)) {
                         log::warn!("Couldn't move {} out of the spool: {e}", s.display());
                     }
                 }

@@ -29,7 +29,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use trunk_core::trunk::calls::NotRecorded;
-use trunk_core::trunk::{Call, OriginKind, SiteStatus, SystemId, Talkgroup, Talkgroups};
+use trunk_core::trunk::{Call, Callee, OriginKind, SiteStatus, SystemId, Talkgroup, Talkgroups};
 use crate::problems::{Problem, Service};
 
 use crate::backoff::Backoff;
@@ -214,25 +214,28 @@ impl Ledger {
         self.systems.contains_key(short_name)
     }
 
-    /// A call of `talkgroup` was granted on the system, however many sites heard it.
-    pub fn call(&mut self, short_name: &str, talkgroup: u32) {
-        let Some(e) = self.systems.get_mut(short_name) else { return };
+    /// A call to `to` was granted on the system, however many sites heard it. (Talkgroups are shared, never a
+    /// radio called.)
+    pub fn call(&mut self, short_name: &str, to: Callee) {
+        let (Some(e), Some(talkgroup)) = (self.systems.get_mut(short_name), to.group()) else { return };
         e.talkgroups.entry(talkgroup).or_default().grants += 1;
     }
 
     /// One site's copy of a call: its voice channel, and what it's on.
     pub fn copy(&mut self, short_name: &str, c: &Call) {
         let Some(e) = self.systems.get_mut(short_name) else { return };
-        let h = e.talkgroups.entry(c.talkgroup).or_default();
-        h.encrypted |= c.encrypted;
+        if let Some(tg) = c.callee().group() {
+            let h = e.talkgroups.entry(tg).or_default();
+            h.encrypted |= c.encrypted;
+            h.sites.extend(c.site);
+            e.changed |= e.known_talkgroups.insert(tg);
+        }
         if let Some(s) = c.site {
-            h.sites.insert(s);
             let v = e.voice.entry((s, c.freq_hz)).or_default();
             v.grants += 1;
             v.out_of_band += (c.reason == Some(NotRecorded::NoSource)) as u32;
             e.changed |= e.known_voice.insert((s, c.freq_hz));
         }
-        e.changed |= e.known_talkgroups.insert(c.talkgroup);
     }
 
     /// A call sign heard on the air for one of the system's frequencies.
@@ -483,7 +486,7 @@ mod tests {
 
     /// A call heard first on this site.
     fn granted(l: &mut Ledger, c: &Call) {
-        l.call("dcfd", c.talkgroup);
+        l.call("dcfd", c.callee());
         l.copy("dcfd", c);
     }
 
@@ -694,6 +697,8 @@ mod tests {
         l.copy("dcfd", &grant(Some(1), 101, 852_000_000, false));
         granted(&mut l, &grant(Some(1), 202, 852_000_000, true));
         granted(&mut l, &Call { reason: Some(NotRecorded::NoSource), ..grant(Some(1), 202, 869_000_000, true) });
+        // A private call: its voice channel, and no talkgroup.
+        granted(&mut l, &Call { unit_to_unit: true, ..grant(Some(0), 7_001_234, 851_000_000, false) });
         let mut tgs = Talkgroups::default();
         tgs.insert(101, Talkgroup { number: 101, alpha_tag: "Dispatch".into(), description: "From a website".into(), ..Talkgroup::default() });
         tgs.insert(102, Talkgroup { number: 102, alpha_tag: "Fire Tac".into(), priority: 2, ignore: true, preferred_nac: 0x293, ..Talkgroup::default() });
@@ -710,7 +715,7 @@ mod tests {
         assert_eq!(s["sites"].as_array().unwrap().len(), 2);
         assert_eq!(s["sites"][0]["directoryId"], "site_n");
         assert_eq!(s["sites"][1].get("directoryId"), None);
-        assert_eq!(s["sites"][0]["heard"]["voice"], json!([{ "freqHz": 851_000_000u64, "grants": 2, "outOfBand": 0 }]));
+        assert_eq!(s["sites"][0]["heard"]["voice"], json!([{ "freqHz": 851_000_000u64, "grants": 3, "outOfBand": 0 }]));
         assert_eq!(s["sites"][1]["heard"]["voice"][1], json!({ "freqHz": 869_000_000u64, "grants": 1, "outOfBand": 1 }), "a voice channel no source here covered");
         assert_eq!(s["sites"][1]["heard"]["neighbours"], json!([
             { "wacn": 0xbee00, "sysId": 0x3a9, "rfss": 1, "site": 7, "freqHz": 853_000_000u64 },

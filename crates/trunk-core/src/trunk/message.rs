@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use super::calls::Voice;
+use super::calls::{Callee, Voice};
 use super::identity::{IdField, Identity};
 use crate::p25::osp::{Answer, Channel, HarrisMember, Identifier, Msg, Osp, ServiceOptions, MFID_MOTOROLA};
 
@@ -268,6 +268,12 @@ impl MessageType {
 }
 
 impl Message {
+    /// Who the call it is about is to: a private or telephone call's `talkgroup` is a radio.
+    pub fn callee(&self) -> Callee {
+        use MessageType::*;
+        Callee::of(self.talkgroup, matches!(self.kind, UuVGrant | UuVUpdate | PhoneGrant | PhoneUpdate))
+    }
+
     /// The radio and what this message says it did, when it says one did: the one rule for which
     /// control channel messages are unit events (the `unit` topic, the radio registry). A grant for
     /// a talkgroup is a call's, and isn't one.
@@ -306,6 +312,9 @@ pub struct Message {
     pub freq_hz: u64,
     pub talkgroup: u32,
     pub source: i64,
+    /// A grant sent again for radios joining late (DMR Tier III's Late Entry): its `source` can go on
+    /// being the radio that set the call up, whoever talks by then.
+    pub late_entry: bool,
     pub encrypted: bool,
     pub emergency: bool,
     pub duplex: bool,

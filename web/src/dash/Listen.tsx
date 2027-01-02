@@ -13,6 +13,7 @@ import {
   holdSystem,
   holdTalkgroup,
   clearFound,
+  keyOf,
   letGo,
   loadOlder,
   loadRadios,
@@ -40,7 +41,8 @@ import { radioKey, radiosNamed, unitIdMatches, type RadioRef } from "../units.ts
 import { BrowserStorage } from "../web/BrowserStorage.tsx";
 import { signalNames, SignalChips } from "../Signals.tsx";
 import { SitePick } from "../SitePick.tsx";
-import { aliasOf, AirTg, Unit, unitIdOf } from "./Calls.tsx";
+import { aliasOf, AirTg, calleeName, Unit, unitIdOf } from "./Calls.tsx";
+import { calleeOf, calleeText, groupOf } from "../callee.ts";
 import { CallQuality } from "./CallQuality.tsx";
 import { Products } from "./Products.tsx";
 import { productsText } from "../products.ts";
@@ -93,11 +95,12 @@ function catalog(s: Pick<AppState, "config" | "talkgroups">, calls: CallEntry[])
     if (silent.has(name)) continue;
     const m = sys(name);
     const r = c.record;
-    if (!m.has(r.talkgroup)) {
-      m.set(r.talkgroup, {
+    const tg = groupOf(r);
+    if (tg !== null && !m.has(tg)) {
+      m.set(tg, {
         system: name,
-        talkgroup: r.talkgroup,
-        key: tgKey(name, r.talkgroup),
+        talkgroup: tg,
+        key: tgKey(name, tg),
         alphaTag: r.talkgroup_tag ?? "",
         description: r.talkgroup_description ?? "",
         tag: r.talkgroup_group_tag ?? "",
@@ -108,7 +111,9 @@ function catalog(s: Pick<AppState, "config" | "talkgroups">, calls: CallEntry[])
   return new Map([...out].map(([name, m]) => [name, [...m.values()].sort((a, b) => a.talkgroup - b.talkgroup)]));
 }
 
-const labelOf = (c: CallEntry) => c.record.talkgroup_tag || `TG ${c.record.talkgroup}`;
+/** Who the call was to: the talkgroup or, a private call, the radio, each by name when known. */
+const labelOf = (s: Names, c: CallEntry) => calleeName(s, systemOf(c), calleeOf(c.record), c.record.talkgroup_tag);
+type Names = Parameters<typeof calleeName>[0];
 const timeOf = (ms: number) => clockAt(ms / 1000, true);
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -131,7 +136,7 @@ export function callMatches(s: Pick<AppState, "config" | "units" | "mdcUnits" | 
     unitIdMatches(s.mdcUnits[system], u.src, f) || [aliasOf(s, system, u.src, u.tag || u.tag_ota), u.tag, u.tag_ota].some((x) => !!x && x.toLowerCase().includes(f));
   return (
     String(r.talkgroup).includes(f) ||
-    labelOf(c).toLowerCase().includes(f) ||
+    labelOf(s, c).toLowerCase().includes(f) ||
     (r.talkgroup_description ?? "").toLowerCase().includes(f) ||
     productsText(c).toLowerCase().includes(f) ||
     (r.srcList ?? []).some((u) => u.src > 0 && radio(u)) ||
@@ -158,6 +163,8 @@ function Display({ s }: { s: ListenState }) {
   }
   const r = c.record;
   const system = systemOf(c);
+  const to = calleeOf(r);
+  const calleeId = to.unitToUnit ? unitIdOf(s, system, to.talkgroup) : to.talkgroup;
   const sub = [r.talkgroup_description, r.talkgroup_group_tag, r.talkgroup_group].filter((x, i, a) => x && a.indexOf(x) === i);
   const pct = l.duration > 0 ? Math.min(100, (100 * l.position) / l.duration) : 0;
   return (
@@ -173,15 +180,15 @@ function Display({ s }: { s: ListenState }) {
           Save
         </button>
       </div>
-      <div className="scan-label" title={`Talkgroup ${r.talkgroup}`}>
-        {labelOf(c)}
+      <div className="scan-label" title={to.unitToUnit ? `Private call to radio ${calleeId}` : `Talkgroup ${r.talkgroup}`}>
+        {labelOf(s, c)}
       </div>
       {sub.length > 0 && <div className="scan-sub">{sub.join(" · ")}</div>}
       <dl className="scan-fields">
         <div>
-          <dt>TGID</dt>
+          <dt>{to.unitToUnit ? "To radio" : "TGID"}</dt>
           <dd className="mono">
-            {r.talkgroup}
+            {calleeId}
             <AirTg tg={r.talkgroup} ota={r.talkgroup_ota} />
           </dd>
         </div>
@@ -222,7 +229,7 @@ function Controls() {
   const l = useListen((x) => ({ playing: x.playing, played: x.played, sel: x.sel, feed: x.feed, paused: x.paused }));
   const c = subject(l as Parameters<typeof subject>[0]);
   const hold = l.sel.hold;
-  const key = c ? tgKey(systemOf(c), c.record.talkgroup) : null;
+  const key = c && keyOf(c);
   const isAvoided = key !== null && avoided(l.sel, key);
   const timed = key !== null && isAvoided && l.sel.avoid[key] !== 0;
   const b = (label: string, onClick: () => void, opts: { on?: boolean; disabled?: boolean; title?: string } = {}) => (
@@ -238,16 +245,16 @@ function Controls() {
       </button>
       <div className="scan-grid">
         {b("Hold sys", holdSystem, { on: hold?.talkgroup === null, disabled: !c && !hold, title: "Only this system" })}
-        {b("Hold TG", holdTalkgroup, { on: hold !== null && hold.talkgroup !== null, disabled: !c && !hold, title: "Only this talkgroup" })}
+        {b("Hold TG", holdTalkgroup, { on: hold !== null && hold.talkgroup !== null, disabled: !key && !hold, title: "Only this talkgroup" })}
         {b(l.paused ? "Resume" : "Pause", togglePause, { on: l.paused, disabled: !l.playing && !l.feed })}
         {b("Replay", replay, { disabled: !c, title: "Play the current call from the start, or the last one again" })}
         {b("Skip", skip, { disabled: !l.playing })}
-        {b(isAvoided && !timed ? "Avoided" : "Avoid", () => avoid(0), { on: isAvoided && !timed, disabled: !c, title: "Stop playing this talkgroup (again: play it again)" })}
+        {b(isAvoided && !timed ? "Avoided" : "Avoid", () => avoid(0), { on: isAvoided && !timed, disabled: !key, title: "Stop playing this talkgroup (again: play it again)" })}
       </div>
       <div className="scan-avoid-times">
         <span className="muted small">Avoid for</span>
         {[30, 60, 120].map((m) => (
-          <button key={m} className="btn ghost small" onClick={() => avoid(m)} disabled={!c}>
+          <button key={m} className="btn ghost small" onClick={() => avoid(m)} disabled={!key}>
             {m} min
           </button>
         ))}
@@ -266,7 +273,7 @@ function Recent({ s }: { s: ListenState }) {
         <button key={c.path} className="scan-recent-row" onClick={() => playNow(c)} title="Play again">
           <span className="mono muted">{timeOf(c.record.start_time_ms)}</span>
           <Led color={systemColor(s.config, systemOf(c))} />
-          <span className="scan-recent-tg">{labelOf(c)}</span>
+          <span className="scan-recent-tg">{labelOf(s, c)}</span>
           <span className="muted small">{systemOf(c)}</span>
         </button>
       ))}
@@ -387,12 +394,12 @@ function CallList({ s }: { s: ListenState }) {
                   <span className="mono muted">{timeOf(c.record.start_time_ms)}</span>
                   <Led color={systemColor(s.config, systemOf(c))} />
                   <span className="lc-tg">
-                    <span className="lc-name">{labelOf(c)}</span>
+                    <span className="lc-name">{labelOf(s, c)}</span>
                     {c.record.emergency ? <span className="badge bad">EMERG</span> : null}
                     <SignalChips system={systemOf(c)} ids={c.record.signals ?? []} />
                     <span className="muted small lc-sub">
                       {multi ? `${systemOf(c)} · ` : ""}
-                      {unitOf(s, c) || `TG ${c.record.talkgroup}`}
+                      {unitOf(s, c) || calleeText(calleeOf(c.record), unitIdOf(s, systemOf(c), c.record.talkgroup))}
                     </span>
                   </span>
                   <span className="mono small muted">{num(c.record.call_length_ms / 1000, 0)} s</span>

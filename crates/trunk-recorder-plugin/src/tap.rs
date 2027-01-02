@@ -458,8 +458,8 @@ impl VoiceMode {
 /// first line of the stream's saved notes.
 ///
 /// A stream is one transmission on one channel (a TDMA channel: on one slot), from the first
-/// the tap makes of it to its end: the air's terminator, half a second with nothing more, or
-/// the channel closing. Its chunks come in order, `seq` counting them from 0; `first` and
+/// the tap makes of it to its end: the air's terminator, half a second with nothing more (digital
+/// voice: three, as it may go on after a fade), or the channel closing. Its chunks come in order, `seq` counting them from 0; `first` and
 /// `last` mark its ends (the last may carry nothing).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TapChunk {

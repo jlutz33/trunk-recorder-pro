@@ -12,7 +12,7 @@
 // each time.
 
 import init, * as wasm from "./web/pkg/trunk_web.js";
-import type { CallFates, Channel, Config, Conventional, FoundSignal, SignalReading, SiteIdentity, SurveyKind, SystemStatus, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, OriginKind, PluginManifest, PluginSetup, SignalDef, Site, System, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
+import type { CallFates, Channel, Config, Conventional, FoundSignal, SignalReading, SiteIdentity, SurveyKind, TalkgroupPick, FoundRadio, RadioCaps, HzRange, LossKind, Origin, OriginKind, PluginManifest, PluginSetup, SignalDef, Site, System, Talkgroup, TapInfo, TalkgroupEdit, TonePatternKind, UnitName } from "./protocol.ts";
 import type { LicenseSignal } from "./controller.ts";
 import type { SystemKind } from "./systemKinds.gen.ts";
 
@@ -228,9 +228,11 @@ export function ownerOf(c: Config, hz: number): Owner | undefined {
   return o === undefined ? undefined : (JSON.parse(o) as Owner);
 }
 
-/** The trunked system a voice channel found on the air may be one of, by its code and band, as set or as the running systems (`live`) heard (Config::maybe_of): its short name. */
-export function maybeOf(c: Config, live: SystemStatus[], f: SignalReading): string | undefined {
-  const heard: [number, SiteIdentity[]][] = live.map((y) => [y.id, y.sites.map((x) => x.identity)]);
+/** What the running sites say of themselves, by site id: `heardSites` gathers it, for every rule that asks. */
+export type HeardSites = [number, SiteIdentity][];
+
+/** The trunked system a voice channel found on the air may be one of, by its code and band, as set or as its running sites say (`heard`) (Config::maybe_of): its short name. */
+export function maybeOf(c: Config, heard: HeardSites, f: SignalReading): string | undefined {
   return owners(c).maybeOf(JSON.stringify(f), JSON.stringify(heard));
 }
 
@@ -258,9 +260,9 @@ export function channelsFit(c: Config, to: ChannelsTo, channels: Channel[]): boo
   return to === "new" || owners(c).channelsFit(to, JSON.stringify(channels));
 }
 
-/** Whether conventional system `k` can be recorded beside everything else that's on (Config::records_beside). */
-export function recordsBeside(c: Config, k: number): boolean {
-  return owners(c).recordsBeside(k);
+/** Whether system `name` (trunked or conventional), or site `site` of it (by place), can be recorded beside everything else that's on (Config::records_beside). */
+export function recordsBeside(c: Config, name: string, site?: number): boolean {
+  return owners(c).recordsBeside(name, site);
 }
 
 /** Whether some system that records names encryption keys, so a call may be decrypted (Config::has_keys). */
@@ -697,8 +699,8 @@ export interface ListedSite {
   unmarkedHz: number[];
 }
 
-/** Which of `sys`'s sites, by place, each of `listed` (a list of that system's sites) is; null: one it doesn't have. `heard`: what its running sites say of themselves, by site id. sites::sites_listed. */
-export function sitesListed(sys: System, heard: [number, SiteIdentity][], listed: ListedSite[]): (number | null)[] {
+/** Which of `sys`'s sites, by place, each of `listed` (a list of that system's sites) is; null: one it doesn't have. sites::sites_listed. */
+export function sitesListed(sys: System, heard: HeardSites, listed: ListedSite[]): (number | null)[] {
   return JSON.parse(rules().sitesListed(JSON.stringify(sitesOf(sys)), JSON.stringify(heard), JSON.stringify(listed))) as (number | null)[];
 }
 
@@ -708,11 +710,16 @@ const sitesOf = (sys: System) => ({
   sites: sys.sites.map(({ id, directoryId, expect, controlChannelsHz, voiceChannelsHz, dmrChannelsHz, nxdnChannelsHz, lcnTableHz }) => ({ id, directoryId, expect, controlChannelsHz, voiceChannelsHz, dmrChannelsHz, nxdnChannelsHz, lcnTableHz })),
 });
 
-/** Where a site of kind `type` heard on the air (what it says of itself, its control channels) belongs in `c`: its system and, if it's there, its site, by place; null: a system `c` doesn't have. `heard` as sitesListed's. sites::home_of. */
-export function homeOf(c: Config, heard: [number, SiteIdentity][], type: SystemKind, expect: SiteIdentity, controlChannelsHz: number[]): { system: number; site: number | null } | null {
+/** Where a site of kind `type` heard on the air (what it says of itself, its control channels) belongs in `c`: its system and, if it's there, its site, by place; null: a system `c` doesn't have. sites::home_of. */
+export function homeOf(c: Config, heard: HeardSites, type: SystemKind, expect: SiteIdentity, controlChannelsHz: number[]): { system: number; site: number | null } | null {
   const site: ListedSite = { directoryId: "", expect, controlChannelsHz, unmarkedHz: [] };
   const at = JSON.parse(rules().homeOf(JSON.stringify(c.systems.map(sitesOf)), JSON.stringify(heard), type, JSON.stringify(site))) as [number, number | null] | null;
   return at && { system: at[0], site: at[1] };
+}
+
+/** Which system of `c`, by place, is the one of kind `type` somewhere else lists with the sites `listed`; undefined: one it doesn't have. sites::system_listed. */
+export function systemListed(c: Config, heard: HeardSites, type: SystemKind, listed: ListedSite[]): number | undefined {
+  return rules().systemListed(JSON.stringify(c.systems.map(sitesOf)), JSON.stringify(heard), type, JSON.stringify(listed));
 }
 
 /** What a system needs filled in, that the air doesn't tell, before it can be recorded, or null. Site::lacks. */
@@ -720,9 +727,9 @@ export function systemLacks(sys: System): string | null {
   return rules().systemLacks(JSON.stringify(sys)) ?? null;
 }
 
-/** SmartNet's fixed band plan (as `bandplan` names it) for a site on these control channels, rebanded or a splinter one; undefined: its band's plans are each system's own. smartnet::plan::fixed_plan. */
-export function smartnetFixedPlan(controlChannelsHz: number[], rebanded: boolean, splinter: boolean): string | undefined {
-  return rules().smartnetFixedPlan(Float64Array.from(controlChannelsHz), rebanded, splinter) ?? undefined;
+/** The band plan (as `bandplan` names it) a SmartNet site on these control channels, rebanded or a splinter one, is set up with: its band's, or "400_custom", its own to fill in, off 800 and 900 MHz. smartnet::plan::usual_plan. */
+export function smartnetPlan(controlChannelsHz: number[], rebanded: boolean, splinter: boolean): string {
+  return rules().smartnetPlan(Float64Array.from(controlChannelsHz), rebanded, splinter);
 }
 
 /** Give every system (trunked or conventional) without an id one, as the recorder does when it's saved. Changes `c`. Config::assign_system_ids. */

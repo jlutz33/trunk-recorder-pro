@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use trunk_recorder_plugin::{AirFrame, FrameErrors, Tap, TapChunk, TapData, TapInfo, TapNote, TapSet, VoiceMode, TAPS};
 
+use super::frames::{after_fade, FADE_S};
 use super::record::TRANSMISSION_GAP_S;
 use super::voice::{TrackerOut, SLOTS};
 
@@ -27,17 +28,24 @@ pub struct TapPiece {
     pub tap: Tap,
     pub data: TapData,
     pub notes: Vec<TapNote>,
+    /// What was sent just before it never arrived: after a fade, it goes on with the same transmission.
+    pub faded: bool,
 }
 
 impl TapPiece {
     /// One frame's bits and what's said of it.
     pub fn frame(tap: Tap, codec: super::frames::Codec, bits: &[u8], note: &impl serde::Serialize) -> TapPiece {
-        TapPiece { tap, data: TapData::Frames { codec, frames: vec![bits.to_vec()] }, notes: vec![TapNote::of(0, note)] }
+        TapPiece { tap, data: TapData::Frames { codec, frames: vec![bits.to_vec()] }, notes: vec![TapNote::of(0, note)], faded: false }
     }
 
     /// A note with no data.
     pub fn note(tap: Tap, note: &impl serde::Serialize) -> TapPiece {
-        TapPiece { tap, data: TapData::None, notes: vec![TapNote::of(0, note)] }
+        TapPiece { tap, data: TapData::None, notes: vec![TapNote::of(0, note)], faded: false }
+    }
+
+    /// It came after `lost` voice frames that never arrived.
+    pub fn after(self, lost: u32) -> TapPiece {
+        TapPiece { faded: lost > 0, ..self }
     }
 }
 
@@ -83,12 +91,15 @@ pub struct Streams {
     set: TapSet,
     system: u16,
     freq_hz: f64,
-    /// The gap that ends a stream, and the longest one goes on, in channel samples.
+    /// The gap after which the next piece is another transmission's unless it's after a fade, the longest fade,
+    /// and the longest a stream goes on, in channel samples.
     gap: u64,
+    fade: u64,
     max: u64,
     open: Vec<Stream>,
-    /// Each slot's transmission is encrypted on the air, as far as the decoder has said: what
-    /// is vocoded of it was decrypted ([`TapChunk::decrypted`]).
+    /// Each slot's voice is encrypted on the air, as the decoder last said: what is vocoded of it
+    /// was decrypted ([`TapChunk::decrypted`]). It stands until the decoder says the transmission is over or
+    /// the voice clear: time alone doesn't make it so.
     secret: [bool; SLOTS],
     /// Chunks cut and not yet handed out.
     ready: Vec<TapChunk>,
@@ -98,7 +109,7 @@ impl Streams {
     /// For a channel of system `system` (its number in the run) at `freq_hz`, decoded at `rate`
     /// samples a second, with `set` turned on.
     pub fn new(set: TapSet, system: u16, freq_hz: f64, rate: f64) -> Streams {
-        Streams { set, system, freq_hz, gap: (TRANSMISSION_GAP_S * rate) as u64, max: (MAX_STREAM_S * rate) as u64, open: Vec::new(), secret: [false; SLOTS], ready: Vec::new() }
+        Streams { set, system, freq_hz, gap: (TRANSMISSION_GAP_S * rate) as u64, fade: (FADE_S * rate) as u64, max: (MAX_STREAM_S * rate) as u64, open: Vec::new(), secret: [false; SLOTS], ready: Vec::new() }
     }
 
     /// The taps its decoder is asked for.
@@ -121,12 +132,13 @@ impl Streams {
                 None
             }
             TrackerOut::Audio(_, ref f) => {
+                let faded = after_fade(std::slice::from_ref(f));
                 let note = FrameErrors::of(f);
                 if self.set.has(Tap::VoiceFrames) {
-                    self.piece(slot, TapPiece::frame(Tap::VoiceFrames, f.codec, &f.bits, &note));
+                    self.piece(slot, TapPiece { faded, ..TapPiece::frame(Tap::VoiceFrames, f.codec, &f.bits, &note) });
                 }
                 if self.set.has(Tap::VoiceErrors) {
-                    self.piece(slot, TapPiece::note(Tap::VoiceErrors, &note));
+                    self.piece(slot, TapPiece { faded, ..TapPiece::note(Tap::VoiceErrors, &note) });
                 }
                 Some(o)
             }
@@ -137,6 +149,14 @@ impl Streams {
             }
             TrackerOut::Decrypted => {
                 self.secret[slot as usize] = true;
+                Some(o)
+            }
+            TrackerOut::Clear => {
+                // (What came before in this block was as it was said to be.)
+                if let Some(i) = self.open.iter().position(|s| s.slot == slot && s.tap == Tap::VoiceFrames).filter(|_| self.secret[slot as usize]) {
+                    self.cut(i, false);
+                }
+                self.secret[slot as usize] = false;
                 Some(o)
             }
             TrackerOut::Ended => {
@@ -151,6 +171,10 @@ impl Streams {
     fn piece(&mut self, slot: u8, p: TapPiece) {
         if !self.set.has(p.tap) {
             return;
+        }
+        let gap = self.gap;
+        if !p.faded {
+            self.end(|s| s.tap == p.tap && s.slot == slot && s.idle >= gap);
         }
         let i = match self.open.iter().position(|s| s.tap == p.tap && s.slot == slot) {
             Some(i) => i,
@@ -208,17 +232,13 @@ impl Streams {
         s.fresh = false;
     }
 
-    /// End the streams `which` picks: each one's last chunk. (A transmission whose vocoded
-    /// frames end is over: the next is encrypted only if it says so.)
+    /// End the streams `which` picks: each one's last chunk.
     fn end(&mut self, which: impl Fn(&Stream) -> bool) {
         let mut i = 0;
         while i < self.open.len() {
             if which(&self.open[i]) {
                 self.cut(i, true);
-                let s = self.open.remove(i);
-                if s.tap == Tap::VoiceFrames {
-                    self.secret[s.slot as usize % SLOTS] = false;
-                }
+                self.open.remove(i);
             } else {
                 i += 1;
             }
@@ -226,8 +246,9 @@ impl Streams {
     }
 
     /// `n` more channel samples were decoded and sifted: each stream's chunk of them, and the
-    /// end of those the air has left for the gap between transmissions (or that have gone on
-    /// too long). `who`: what the channel knows of a slot now. The
+    /// end of those the air has left for the gap between transmissions (a voice decoder's: for the
+    /// longest fade, as it may yet go on; [`Streams::piece`] ends one whose next piece is another's), or that
+    /// have gone on too long. `who`: what the channel knows of a slot now. The
     /// chunks go to `out`, short of what only the host knows (the system's name, the time).
     pub fn flush(&mut self, n: usize, who: impl Fn(u8) -> OnAir, out: &mut Vec<TapChunk>) {
         if self.open.is_empty() && self.ready.is_empty() {
@@ -242,8 +263,8 @@ impl Streams {
                 s.idle += n as u64;
             }
         }
-        let (gap, max) = (self.gap, self.max);
-        self.end(|s| s.idle >= gap || s.age >= max);
+        let (gap, fade, max) = (self.gap, self.fade, self.max);
+        self.end(|s| s.idle >= if matches!(s.data, TapData::Pcm { .. }) { gap } else { fade } || s.age >= max);
         self.hand(who, out);
     }
 
@@ -271,7 +292,7 @@ mod tests {
     const RATE: f64 = 24_000.0;
 
     fn pcm(n: usize) -> TrackerOut {
-        TrackerOut::Tap(TapPiece { tap: Tap::FmDiscriminator, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples: vec![1; n] }, notes: Vec::new() })
+        TrackerOut::Tap(TapPiece { tap: Tap::FmDiscriminator, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples: vec![1; n] }, notes: Vec::new(), faded: false })
     }
 
     fn voice(errs: u32) -> TrackerOut {
@@ -389,7 +410,8 @@ mod tests {
         let frames = of(&out, Tap::VoiceFrames);
         assert_eq!(frames.iter().map(|c| (c.slot, c.decrypted)).collect::<Vec<_>>(), [(0, true), (1, false)]);
         assert!(of(&out, Tap::VoiceErrors).iter().all(|c| !c.decrypted), "its error counts are no secret");
-        // Its terminator: the next one is clear again. (So is one after the gap, with no terminator heard.)
+        // Its terminator: the next one is clear again. (After a gap with no terminator heard, it is
+        // once it says so: [`a_fade_doesnt_end_a_voice_stream`].)
         s.sift(0, TrackerOut::Ended);
         s.flush(0, nobody, &mut out);
         assert!(out.iter().any(|c| c.tap == Tap::VoiceFrames && c.last && c.decrypted), "its last chunk is its own");
@@ -397,14 +419,38 @@ mod tests {
         s.sift(0, voice(0));
         s.flush(2400, nobody, &mut out);
         assert!(!of(&out, Tap::VoiceFrames)[0].decrypted);
-        s.sift(0, TrackerOut::Decrypted);
-        for _ in 0..6 {
+    }
+
+    /// Voice goes on after a fade in the stream it was in, decrypted as it was; after any other gap it's another's,
+    /// which isn't known to be clear until it says so.
+    #[test]
+    fn a_fade_doesnt_end_a_voice_stream() {
+        for (lost, streams) in [(Some(50), 1), (Some(0), 2), (None, 2)] {
+            let mut s = Streams::new(TapSet::of([Tap::VoiceFrames]), 0, 1.0, RATE);
+            let mut out = Vec::new();
+            s.sift(0, TrackerOut::Decrypted);
+            s.sift(0, voice(0));
+            for _ in 0..10 {
+                s.flush(2400, nobody, &mut out);
+            }
+            assert_eq!(out.len(), 1, "open yet: what comes next says");
+            let TrackerOut::Audio(audio, frame) = voice(0) else { unreachable!() };
+            s.sift(0, TrackerOut::Audio(audio, VoiceFrame { lost, ..frame }));
             s.flush(2400, nobody, &mut out);
+            let ids: std::collections::BTreeSet<u64> = out.iter().map(|c| c.stream).collect();
+            assert_eq!((ids.len(), out.iter().filter(|c| c.last).count()), (streams, streams - 1), "{lost:?} lost");
+            assert!(out.iter().all(|c| c.decrypted), "{lost:?} lost: {out:?}");
+            // The longest fade: over, with nothing after it.
+            for _ in 0..31 {
+                s.flush(2400, nobody, &mut out);
+            }
+            assert_eq!(out.iter().filter(|c| c.last).count(), streams);
+            out.clear();
+            s.sift(0, TrackerOut::Clear);
+            s.sift(0, voice(0));
+            s.flush(2400, nobody, &mut out);
+            assert!(out.len() == 1 && out[0].first && !out[0].decrypted);
         }
-        out.clear();
-        s.sift(0, voice(0));
-        s.flush(2400, nobody, &mut out);
-        assert!(of(&out, Tap::VoiceFrames).iter().all(|c| c.first && !c.decrypted));
     }
 
     /// A carrier that never drops is cut into streams of [`MAX_STREAM_S`].

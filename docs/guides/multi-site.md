@@ -50,7 +50,7 @@ channel announces its neighbouring sites, and the recorder offers them in two pl
   button;
 - while recording, in the **Neighbouring sites** panel in a system's detail on the **Decode** page
   (**Not recorded**), each with an **Add** button. The new site records from the next
-  Start, if a source covers it.
+  Start. If no source covers it beside what's on, its **Record** is off, and the message says so.
 
 **Name** gives a neighbour a name, and **Look up names** (P25) asks the directory for names and the town or
 county each site's tower is in. Setup lists them all under a system's **Neighbour names**, where you can also type

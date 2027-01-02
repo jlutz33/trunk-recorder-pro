@@ -5,15 +5,16 @@
 pub use trunk_recorder_plugin::{CallCopy, CallRecord, ErrorInterval, FreqEntry, SrcEntry, SystemKind, ToneEntry, TonePattern};
 
 use super::calls::{Call, NotSaved};
-use crate::dsp::inband::signal::{matching, Signal};
+use crate::dsp::inband::pattern::{info, Levelled};
+use crate::dsp::inband::signal::{known, matching, Signal};
 use crate::dsp::inband::{self, ToneSeg};
 use crate::dsp::inband::subaudible::Tone;
 use super::frames::FrameErrors;
 use super::multisite::Held;
-use super::recorded::{Recorded, Seam};
+use super::recorded::{kept_before, Recorded, Seam};
 use super::units::{UnitAliases, UnitTags};
 use crate::denoise::Cleaning;
-use crate::loudness::Level;
+use crate::loudness::{Level, Normalize, Parts};
 use crate::mbe;
 
 pub struct ConcludeInfo<'a> {
@@ -130,18 +131,27 @@ impl Reception {
 /// unkeying and the next keying up (and its header) take longer than the
 /// gaps between voice frames inside one (P25 delivers 180 ms at a time).
 pub const TRANSMISSION_GAP_S: f64 = 0.5;
+/// That much of a call's audio, samples.
+pub const TRANSMISSION_GAP: usize = (TRANSMISSION_GAP_S * mbe::SAMPLE_RATE as f64) as usize;
 
 /// What the air said of one transmission.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct TxFlags {
-    encrypted: bool,
+    /// None: nothing was said.
+    encrypted: Option<bool>,
     decrypted: bool,
 }
 
 impl TxFlags {
     /// Left out: encrypted, not decrypted.
     fn dropped(self) -> bool {
-        self.encrypted && !self.decrypted
+        self.encrypted == Some(true) && !self.decrypted
+    }
+
+    /// Whether what was `said` since may be of this same transmission: link control says "encrypted" again and
+    /// again. What says otherwise than it is, is another's.
+    fn agrees(self, said: TxFlags) -> bool {
+        said.encrypted.is_none_or(|e| e == (self.encrypted == Some(true)))
     }
 }
 
@@ -164,14 +174,20 @@ pub struct Transmissions {
     last_s: Option<f64>,
     /// (time, sample index) of each piece of audio appended.
     marks: Vec<(f64, usize)>,
+    /// Those to leave out have been ([`Transmissions::keep`]): all of what's here is kept.
+    trimmed: bool,
 }
 
 impl Transmissions {
     /// Audio is about to be appended at `at` (the call's sample count), at time `t_s`. After a gap it's another
-    /// transmission's, unless it `faded` ([`super::frames::after_fade`]) and nothing was said of one meanwhile.
+    /// transmission's, unless it `faded` ([`super::frames::after_fade`]) and nothing said meanwhile was of another
+    /// ([`TxFlags::agrees`]): what was said is then this one's.
     pub fn note(&mut self, at: usize, t_s: f64, faded: bool) {
-        let goes_on = faded && !self.txs.is_empty() && self.next == TxFlags::default();
-        if !goes_on && self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
+        let next = self.next;
+        let goes_on = self.txs.last_mut().filter(|x| faded && x.flags.agrees(next));
+        if let Some(x) = goes_on {
+            x.flags.decrypted |= std::mem::take(&mut self.next).decrypted;
+        } else if self.last_s.is_none_or(|l| t_s - l > TRANSMISSION_GAP_S) && self.txs.last().is_none_or(|x| x.start != at) {
             self.txs.push(Tx { start: at, flags: std::mem::take(&mut self.next), before: true });
         }
         self.last_s = Some(t_s);
@@ -222,27 +238,44 @@ impl Transmissions {
         }
     }
 
-    /// The flags of the transmission going on at `t_s`, or (none is) the next one's.
-    fn at(&mut self, t_s: f64) -> &mut TxFlags {
-        match self.txs.last_mut() {
-            Some(x) if self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S) => {
+    /// The transmission going on at `t_s`. (After a gap none is, as far as is known before its next audio.)
+    fn going(&mut self, t_s: f64) -> Option<&mut Tx> {
+        self.txs.last_mut().filter(|_| self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S))
+    }
+
+    /// Something was said at `t_s`: of the transmission going on then, or (none is) of the next one.
+    fn say(&mut self, t_s: f64, what: impl Fn(&mut TxFlags)) {
+        match self.going(t_s) {
+            Some(x) => {
                 x.before = false;
-                &mut x.flags
+                what(&mut x.flags);
             }
-            _ => &mut self.next,
+            None => what(&mut self.next),
         }
+    }
+
+    /// The call goes on in another at `t_s`, and its recording in one of its own: that one's transmissions, none
+    /// yet, with what was said of the one going on, or (none is) of the next.
+    pub fn carried(&mut self, t_s: f64) -> Transmissions {
+        let going = self.going(t_s).map(|x| x.flags);
+        Transmissions { next: going.unwrap_or_else(|| std::mem::take(&mut self.next)), ..Default::default() }
+    }
+
+    /// What's said of the transmission to come: it was decrypted.
+    pub fn next_decrypted(&self) -> bool {
+        self.next.decrypted
     }
 
     /// The air said, at `t_s`, that the call is encrypted: the transmission
     /// going on then, or (none is) the next one.
     pub fn mark_encrypted(&mut self, t_s: f64) {
-        self.at(t_s).encrypted = true;
+        self.say(t_s, |f| f.encrypted = Some(true));
     }
 
     /// The voice tracker decrypted, at `t_s`: the transmission going on
     /// then, or (none is) the next one.
     pub fn mark_decrypted(&mut self, t_s: f64) {
-        self.at(t_s).decrypted = true;
+        self.say(t_s, |f| f.decrypted = true);
     }
 
     /// The air said, at `t_s`, that the voice is clear: so is the transmission to come, or the one going
@@ -250,11 +283,11 @@ impl Transmissions {
     /// its mark waiting: #547. Until this, what follows it isn't known to be clear.) What was said of the
     /// one going on since stands.
     pub fn mark_clear(&mut self, t_s: f64) {
-        let going = self.last_s.is_some_and(|l| t_s - l <= TRANSMISSION_GAP_S);
-        match self.txs.last_mut().filter(|_| going) {
-            Some(x) if x.before => x.flags = TxFlags::default(),
+        let clear = TxFlags { encrypted: Some(false), decrypted: false };
+        match self.going(t_s) {
+            Some(x) if x.before => x.flags = clear,
             Some(_) => {}
-            None => self.next = TxFlags::default(),
+            None => self.next = clear,
         }
     }
 
@@ -263,13 +296,42 @@ impl Transmissions {
         self.txs.last().map_or(self.next, |x| x.flags).dropped()
     }
 
+    /// Where each starts in the call's audio.
+    pub fn starts(&self) -> Vec<usize> {
+        self.txs.iter().map(|x| x.start).collect()
+    }
+
+    /// Only `ranges` of the call's `len` samples of audio are kept: each goes on from where its audio is now, and
+    /// one with none left is gone. What's left isn't judged again: one may be shorter now than it was on the air.
+    pub fn keep(&mut self, ranges: &[std::ops::Range<usize>], len: usize) {
+        fn left<T>(v: &mut Vec<T>, ranges: &[std::ops::Range<usize>], len: usize, at: impl Fn(&mut T) -> &mut usize) {
+            let end = kept_before(ranges, len);
+            v.retain_mut(|x| {
+                let p = at(x);
+                *p = kept_before(ranges, *p);
+                *p < end
+            });
+            // (Of those at one place, all but the last have nothing left.)
+            v.reverse();
+            v.dedup_by_key(|x| *at(x));
+            v.reverse();
+        }
+        let last = self.marks.last().map(|m| m.0);
+        left(&mut self.txs, ranges, len, |x| &mut x.start);
+        left(&mut self.marks, ranges, len, |m| &mut m.1);
+        if self.marks.last().map(|m| m.0) != last {
+            self.last_s = self.marks.last().map(|m| m.0);
+        }
+        self.trimmed = true;
+    }
+
     /// The parts of a call's `len` samples of audio to keep: every
     /// transmission but those shorter than `min_s` (Trunk Recorder's
     /// minTransmissionDuration: key-ups, data bursts) and the encrypted ones
     /// that weren't decrypted (what a vocoder makes of them before the
-    /// cipher is known is noise). None: all of it.
+    /// cipher is known is noise). None: all of it, as it is once they've been left out.
     pub fn kept(&self, len: usize, min_s: f64, rate: u32) -> Option<Vec<std::ops::Range<usize>>> {
-        if (min_s <= 0.0 && !self.txs.iter().any(|x| x.flags.dropped())) || self.txs.is_empty() {
+        if self.trimmed || (min_s <= 0.0 && !self.txs.iter().any(|x| x.flags.dropped())) || self.txs.is_empty() {
             return None;
         }
         let min = (min_s.max(0.0) * rate as f64) as usize;
@@ -413,11 +475,11 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
             })
             .collect(),
         tones: info.tones.iter().map(|t| tone_entry(t, &call.sources)).collect(),
-        tone_patterns: info.patterns.iter().map(|p| tone_pattern(p, talking_at(&call.sources, p.start), matching(info.signals, p, call.talkgroup).map(String::from).collect())).collect(),
+        tone_patterns: info.patterns.iter().map(|p| tone_pattern(p, talking_at(&call.sources, p.start), matching(info.signals, p, call.callee()).map(String::from).collect())).collect(),
         signals: {
             let mut ids: Vec<String> = Vec::new();
             for p in info.patterns {
-                for id in matching(info.signals, p, call.talkgroup) {
+                for id in matching(info.signals, p, call.callee()) {
                     if !ids.iter().any(|i| i == id) {
                         ids.push(id.into());
                     }
@@ -540,8 +602,18 @@ mod tests {
         rec.push(&audio, &[], 0.0);
         rec.finish();
         assert!(!rec.inband.segs().is_empty(), "the tone is found");
+        kept(Call { voice, denoise_db, ..Default::default() }, rec, SaveRules { normalize: Normalize::Off, analog_denoise_db: system_db, ..Default::default() })
+    }
+
+    /// `call`, recorded as `rec`, saved by `rules`.
+    fn kept(call: Call, rec: Recorded, rules: SaveRules) -> Concluded {
+        kept_with(&[], call, rec, rules)
+    }
+
+    /// [`kept`], of a system with `signals`.
+    fn kept_with(signals: &[Signal], call: Call, rec: Recorded, rules: SaveRules) -> Concluded {
         let cx = SaveContext {
-            rules: SaveRules { normalize: false, analog_denoise_db: system_db, ..Default::default() },
+            rules,
             keep_encrypted: false,
             short_name: "conv",
             system_type: SystemKind::Conventional,
@@ -551,13 +623,13 @@ mod tests {
             epoch_ms_at_zero: 0.0,
             units: None,
             unit_tags: None,
-            signals: &[],
+            signals,
             sound: mbe::Sound::default(),
             first_s: None,
             call_num: None,
             first_talker: None,
         };
-        save_call(Held::new(Call { voice, denoise_db, ..Default::default() }, rec, RecordedOn { recorder: 0, source: 0 }), &cx).expect("kept")
+        save_call(Held::ended(call, rec, RecordedOn { recorder: 0, source: 0 }, cx.rules.min_transmission_s), &cx).expect("kept")
     }
 
     /// Asked for on its channel or its system, an analog call asks for a cleaned copy beside its audio,
@@ -581,7 +653,100 @@ mod tests {
         assert!(saved(Voice::P25, Some(12.0), 9.0, 8.0).cleaning.is_none(), "digital");
         // (Asked for, levelled as the call is.)
         let level = saved(Voice::Fm, Some(12.0), 0.0, 8.0).cleaning.unwrap().level;
-        assert_eq!(level, Level { normalize: false, gain_db: 0.0 });
+        assert_eq!(level, Level { parts: None, gain_db: 0.0 });
+    }
+
+    /// Levelled by transmission, a call has each of its talkers as loud, its page too, and hiss with nobody talking
+    /// left down, in its cleaned copy as in its own audio. Nothing else of it is otherwise than by the call.
+    #[test]
+    fn each_transmission_of_a_call_is_levelled() {
+        use crate::dsp::content::tests::{talk, tone};
+        use crate::loudness::{speech_level_db, TARGET_DB};
+        // (The limiter takes this off the peaks of this test's speech.)
+        const LIMITED_DB: f64 = 2.7;
+        let noise = |n: usize, by: f32| crate::dsp::inband::units::tests::noise(n, 1).into_iter().map(move |v| v * by);
+        // A key-up too short to keep, a loud talker, a page and then a quiet talker, hiss alone.
+        let page = [tone(600.9, 8000, 0.5), tone(832.5, 24_000, 0.25), talk(0.12, 4.0)].concat();
+        let said = [talk(0.6, 0.2), talk(0.6, 4.0), page, noise(24_000, 0.02).collect()];
+        let saved = |voice: Voice, rules: SaveRules| {
+            let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+            let mut now_s = 0.0;
+            for s in &said {
+                let s: Vec<f32> = s.iter().zip(noise(s.len(), 0.001)).map(|(a, b)| a + b).collect();
+                for piece in s.chunks(1440) {
+                    rec.push(piece, &[], now_s);
+                    now_s += 0.18;
+                }
+                now_s += 2.0;
+            }
+            kept(Call { voice, ..Default::default() }, rec, SaveRules { min_transmission_s: 0.5, analog_denoise_db: 12.0, ..rules })
+        };
+        let at = [0, 32_000, 40_000, 64_000, 96_000, 120_000];
+        let level = |x: &[f32], k: usize| speech_level_db(&x[at[k] + 400..at[k + 1] - 400]).unwrap_or(-99.0);
+        let all = |x: &[f32]| speech_level_db(x).unwrap();
+        for voice in [Voice::Fm, Voice::P25] {
+            let call = saved(voice, SaveRules::default());
+            let each = saved(voice, SaveRules { normalize: Normalize::Transmission, ..Default::default() });
+            assert_eq!(each.audio.len(), at[5]);
+            assert_eq!(each.record.to_json(), call.record.to_json());
+            assert_eq!(each.record.tone_patterns.len(), 1, "the page: {:?}", each.record.tone_patterns);
+            assert!(level(&call.audio, 3) < level(&call.audio, 0) - 10.0, "by the call the quiet talker stays so");
+            assert_eq!(each.cleaning.is_some(), voice.analog());
+            for x in std::iter::once(each.audio).chain(each.cleaning.map(|c| c.cleaned())) {
+                assert!((level(&x, 0) - level(&x, 3)).abs() < 1.0, "the talkers: {} and {}", level(&x, 0), level(&x, 3));
+                assert!((level(&x, 0) - (TARGET_DB - LIMITED_DB)).abs() < 1.0, "{}", level(&x, 0));
+                assert!((all(&x[at[1]..at[3]]) - TARGET_DB).abs() < 0.5, "the page: {}", all(&x[at[1]..at[3]]));
+                assert!((level(&x, 1) - level(&x, 2) - 6.02).abs() < 0.1, "its tones as far apart");
+                assert!(level(&x, 4) < -25.0, "hiss: {}", level(&x, 4));
+            }
+        }
+    }
+
+    /// Two talkers on a carrier held between them, the second quiet, and a beep as loud as the first in the
+    /// second's pause: levelled by transmission the talkers are as loud, and the beep has the gain of the one it's in.
+    #[test]
+    fn talkers_on_a_held_carrier_are_levelled_and_a_beep_goes_with_its_own() {
+        use super::super::calls::CallSource;
+        use crate::dsp::content::tests::{talk, tone};
+        use crate::loudness::speech_level_db;
+        let audio = [talk(0.6, 4.0), talk(0.12, 2.0), vec![0.0; 800], tone(1000.0, 3200, 0.05), vec![0.0; 800], talk(0.12, 3.0)].concat();
+        let beep = 49_000..51_500;
+        let saved = |normalize| {
+            let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+            audio.chunks(1440).enumerate().for_each(|(k, a)| _ = rec.push(a, &[], k as f64 * 0.18));
+            let sources = vec![CallSource { src: 7, ..Default::default() }, CallSource { src: 9, time_s: 4.0, ..Default::default() }];
+            kept(Call { voice: Voice::Fm, sources, ..Default::default() }, rec, SaveRules { normalize, ..Default::default() })
+        };
+        let level = |x: &[f32]| speech_level_db(x).unwrap();
+        let apart = |x: &[f32]| level(&x[..32_000]) - level(&[&x[33_000..47_000], &x[54_000..]].concat());
+        let (call, each) = (saved(Normalize::Call), saved(Normalize::Transmission));
+        assert_eq!(each.record.tone_patterns.iter().map(|p| p.pattern).collect::<Vec<_>>(), [trunk_recorder_plugin::PatternKind::Beep]);
+        assert!(apart(&call.audio) > 8.0 && apart(&each.audio).abs() < 1.0, "{} {}", apart(&call.audio), apart(&each.audio));
+        let raised = |r: std::ops::Range<usize>| level(&each.audio[r.clone()]) - level(&audio[r]);
+        let own = crate::loudness::TARGET_DB - level(&audio[33_000..]);
+        assert!((raised(beep.clone()) - own).abs() < 1.0, "the beep by {}, its talker by {own}", raised(beep));
+    }
+
+    /// A faint whistle held in a pause, which is heard as a long tone, is as far under the speech as it was; the
+    /// same tone that is one of the system's signals has a level of its own, as a page does.
+    #[test]
+    fn a_whistle_in_a_call_isnt_brought_up_and_a_signal_is() {
+        use crate::dsp::content::tests::{talk, tone};
+        let audio = [talk(0.3, 4.0), vec![0.0; 800], tone(1800.0, 12_000, 0.03), vec![0.0; 800], talk(0.3, 4.0)].concat();
+        let saved = |signals: &[Signal]| {
+            let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+            audio.chunks(1440).enumerate().for_each(|(k, a)| _ = rec.push(a, &[], k as f64 * 0.18));
+            let saved = kept_with(signals, Call { voice: Voice::Fm, ..Default::default() }, rec, SaveRules { normalize: Normalize::Transmission, ..Default::default() });
+            assert_eq!(saved.record.tone_patterns.iter().map(|p| p.pattern).collect::<Vec<_>>(), [trunk_recorder_plugin::PatternKind::Long]);
+            saved.audio
+        };
+        let level = |x: &[f32]| crate::loudness::speech_level_db(x).unwrap();
+        let (tone, own) = (37_000..44_000, crate::loudness::TARGET_DB - level(&audio[..32_000]));
+        let whistle = level(&saved(&[])[tone.clone()]) - level(&audio[tone.clone()]);
+        assert!((whistle - own).abs() < 0.5, "{whistle}, the speech {own}");
+        let alert = Signal { id: "ALERT".into(), pattern: trunk_recorder_plugin::PatternKind::Long, hz: vec![1800.0], digits: String::new(), knox: false, extra_pct: 0.0, talkgroups: vec![] };
+        let alert = level(&saved(&[alert])[tone]);
+        assert!((alert - crate::loudness::TARGET_DB).abs() < 1.0, "{alert} dB");
     }
 
     #[test]
@@ -622,6 +787,14 @@ mod tests {
         assert_eq!(tx.txs.iter().map(|x| x.start).collect::<Vec<_>>(), [0, 8000, 9600]);
         assert_eq!(tx.kept(audio.len(), 0.5, 8000), Some(vec![0..8000, 9600..25600]));
         assert_eq!(tx.kept(audio.len(), 0.0, 8000), None);
+        // Left out, the others are where their audio went, heard when they were; those left aren't judged again.
+        let [first, _, third] = tx.stretches()[..] else { panic!("three of them") };
+        for (ranges, starts, heard) in [(vec![0..8000, 9600..25600], vec![0, 8000], vec![first, third]), (vec![0..8000], vec![0], vec![first])] {
+            let mut left = tx.clone();
+            left.keep(&ranges, audio.len());
+            assert_eq!((left.starts(), left.stretches(), left.heard()), (starts, heard.clone(), Some((first.0, heard[heard.len() - 1].1))));
+            assert_eq!(left.kept(audio.len(), 60.0, 8000), None);
+        }
         // The last one turns out encrypted: only it goes.
         tx.mark_encrypted(5.3);
         assert_eq!(tx.kept(audio.len(), 0.0, 8000), Some(vec![0..8000, 8000..9600]));
@@ -673,6 +846,56 @@ mod tests {
         assert_eq!(heard(true, false), (Some(vec![0..4320]), apart.clone()));
         assert_eq!(heard(false, false), (Some(vec![1440..4320]), apart.clone()), "a key-up, then a transmission");
         assert_eq!(heard(true, true), (Some(vec![]), apart));
+    }
+
+    /// Link control says "encrypted" again as the voice comes back from a fade: of the transmission it was said of
+    /// before, decrypted or not. After another gap, of the next, left out until it's decrypted too.
+    #[test]
+    fn what_is_said_again_after_a_fade_is_of_the_same_transmission() {
+        let kept = |faded: bool, before: bool, after: bool| {
+            let mut tx = Transmissions::default();
+            tx.mark_encrypted(0.0);
+            tx.note(0, 0.0, false);
+            if before {
+                tx.mark_decrypted(0.1);
+            }
+            tx.mark_encrypted(1.5);
+            tx.note(1440, 1.6, faded);
+            if after {
+                tx.mark_decrypted(1.7);
+            }
+            tx.kept(4320, 0.0, 8000)
+        };
+        assert_eq!(kept(true, true, false), None, "all of it");
+        assert_eq!(kept(true, false, true), None);
+        assert_eq!(kept(true, false, false), Some(vec![]));
+        assert_eq!(kept(false, true, false), Some(vec![0..1440]));
+        assert_eq!(kept(false, false, true), Some(vec![1440..4320]));
+        // Said to be clear meanwhile: another's, and kept.
+        let mut tx = Transmissions::default();
+        tx.mark_encrypted(0.0);
+        tx.note(0, 0.0, false);
+        tx.mark_clear(1.5);
+        tx.note(1440, 1.6, true);
+        assert_eq!(tx.kept(4320, 0.0, 8000), Some(vec![1440..4320]));
+    }
+
+    /// A call cut in two (too long) goes on with what was said of its transmission: a decrypted one's rest is kept.
+    #[test]
+    fn a_call_that_goes_on_knows_what_was_said() {
+        for (decrypted, kept) in [(true, None), (false, Some(vec![]))] {
+            let mut tx = Transmissions::default();
+            tx.mark_encrypted(0.0);
+            tx.note(0, 0.0, false);
+            if decrypted {
+                tx.mark_decrypted(0.1);
+            }
+            let mut next = tx.carried(0.3);
+            assert_eq!(next.next_decrypted(), decrypted);
+            next.note(0, 0.32, false);
+            next.mark_encrypted(0.4);
+            assert_eq!(next.kept(1440, 0.0, 8000), kept);
+        }
     }
 
     /// A call the site moved has a `freqList` entry for each channel: when it
@@ -758,8 +981,8 @@ pub struct SaveRules {
     pub min_call_s: f64,
     /// Leave out transmissions shorter than this, s (minTransmissionDuration).
     pub min_transmission_s: f64,
-    /// Bring each call's speech to one level ([`crate::loudness`]).
-    pub normalize: bool,
+    /// What is brought to one level ([`crate::loudness`]).
+    pub normalize: Normalize,
     /// Then raise (or lower) digital and analog audio by this much, dB,
     /// under the limiter (Trunk Recorder's digitalLevels / analogLevels).
     pub digital_gain_db: f32,
@@ -775,7 +998,7 @@ pub struct SaveRules {
 
 impl Default for SaveRules {
     fn default() -> Self {
-        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: true, digital_gain_db: 0.0, analog_gain_db: 0.0, analog_denoise_db: 0.0, drop_noise: false }
+        SaveRules { keep_silent: false, min_call_s: 0.0, min_transmission_s: 0.0, normalize: Normalize::Call, digital_gain_db: 0.0, analog_gain_db: 0.0, analog_denoise_db: 0.0, drop_noise: false }
     }
 }
 
@@ -868,6 +1091,7 @@ pub struct Unsaved {
 pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let rules = &cx.rules;
     let freq_error_hz = h.rec.freq_error_hz();
+    let talks = h.talks();
     let Held { call, rec, on, .. } = h;
     let Recorded { mut audio, frames, inband, reception, steady, seams, filler, .. } = rec;
     let record_of = |call: &Call, audio_seconds: f64| {
@@ -917,9 +1141,18 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
         return Err(Unsaved { call_num: cx.call_num.unwrap_or(call.id), why, record, frames: frames.count() as u64, bad_frames, call });
     }
     let gain_db = if call.voice.analog() { rules.analog_gain_db } else { rules.digital_gain_db } as f64;
-    let level = Level { normalize: rules.normalize, gain_db };
+    let parts = match rules.normalize {
+        Normalize::Off => None,
+        Normalize::Call => Some(Parts::whole(audio.len())),
+        Normalize::Transmission => {
+            // (A lone tone that is somebody's is no whistle, nor a held vowel: a page like any other.)
+            let levelled = |p| if known(cx.signals, p, call.callee()) { Levelled::Alone } else { info(p.kind).levelled };
+            Some(Parts::of(&audio, &talks, inband.patterns().iter().map(|p| (p.range(), levelled(p)))))
+        }
+    };
+    let level = Level { parts, gain_db };
     // (Before levelling, so its level is set from the cleaned speech; done off this thread.)
-    let cleaning = denoise_asked(&call, &rules).map(|max_db| Cleaning { audio: audio.clone(), max_db, tones: inband.segs().iter().map(ToneSeg::range).collect(), level });
+    let cleaning = denoise_asked(&call, &rules).map(|max_db| Cleaning { audio: audio.clone(), max_db, tones: inband.segs().iter().map(ToneSeg::range).collect(), level: level.clone() });
     level.apply(&mut audio);
     let (record, base_name) = record_of(&call, audio.len() as f64 / mbe::SAMPLE_RATE as f64);
     let frames = frames.placed(audio.len(), &call.sources);

@@ -89,6 +89,11 @@ impl IdField {
     pub fn own_field(self) -> bool {
         matches!(self, IdField::ColorCode | IdField::Ran)
     }
+
+    /// It says which network a site is on, not which site of it, nor (a NAC) what its channels carry.
+    pub fn of_network(self) -> bool {
+        matches!(self, IdField::Wacn | IdField::SysId | IdField::Mcc | IdField::Network)
+    }
 }
 
 /// The fields a kind of system's sites state about themselves: what the site check compares, a site lock may

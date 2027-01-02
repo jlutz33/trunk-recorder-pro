@@ -139,8 +139,8 @@ Afterwards it shows what it **Kept** (or the **Best** one, if it wasn't applied)
 
 To swap a radio or look at it while the others keep recording, editors get **Release** on its card
 while recording (on the desktop app; radios only, not capture files or streams). Beside it the card
-lists what's on the radio: each site whose control channel it has, and the voice channels opened
-on it this run. That's what goes quiet while it's released.
+lists what's on the radio: each site whose control channel it has, and how many voice
+channels were opened on it this run (each conventional call counts as one). That's what goes quiet while it's released.
 
 **Release** closes the radio, so it can be unplugged, swapped or opened by another program. Its
 card shows **Released** with **Resume**, and a site whose control channel was on it shows idle

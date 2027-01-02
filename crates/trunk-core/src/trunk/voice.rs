@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use num_complex::Complex32;
 
-use super::calls::Flags;
+use super::calls::{Callee, Flags};
 use super::frames::{Codec, VoiceFrame, MAX_GAP_S};
 use super::inband::InBandSpec;
 use super::record::TRANSMISSION_GAP_S;
@@ -177,8 +177,8 @@ pub enum TrackerOut {
     /// The transmission's encryption sync says its voice is clear (P25), or its
     /// header does (DMR, NXDN): once a transmission, or each time it's said.
     Clear,
-    /// The transmission's voice is being decrypted: once a transmission,
-    /// when its key has decrypted enough of it to voice to be sure
+    /// The transmission's voice is being decrypted: once a transmission (and
+    /// again after a fade), when its key has decrypted enough of it to voice to be sure
     /// ([`crate::p25::crypt::KeyCheck`]; Phase 2: at its first frame, as
     /// half-rate voice has no tell to judge a key by).
     Decrypted,
@@ -348,12 +348,15 @@ pub(super) struct Crypt {
     /// was told; a wrong key's voice isn't decrypted.
     check: KeyCheck,
     reported: bool,
+    /// Its voice stopped since that was told, and is told again with the next of it decrypted
+    /// ([`Crypt::sync_lost`]).
+    again: bool,
     wrong_key: bool,
 }
 
 impl Crypt {
     pub(super) fn new(phase: Phase) -> Crypt {
-        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), odd: None, tell: CipherTell::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
+        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), odd: None, tell: CipherTell::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, again: false, wrong_key: false }
     }
 
     /// A new transmission: nothing known of its encryption.
@@ -369,6 +372,13 @@ impl Crypt {
             (Some(keys), Some(es)) => keys.keystream(es, tg, self.phase),
             _ => None,
         };
+    }
+
+    /// The sync of the voice from here on was missed, in a fade or between two transmissions: the next good one
+    /// says. Whoever divides the voice there knows it's decrypted only if told so again.
+    pub(super) fn sync_lost(&mut self) {
+        (self.es, self.es_next, self.ks) = (None, None, None);
+        self.again = self.reported;
     }
 
     /// The cipher told for this transmission.
@@ -397,17 +407,18 @@ impl Crypt {
     }
 
     /// A sync as it decoded: itself when plausible. Some radios' never are
-    /// as the standard has them (#547): one alone may be a miscorrection, but
-    /// where nothing better has said, two in a row naming one cipher say the
-    /// voice is under it. If the second runs on from the first (the MI LFSR),
-    /// only the ninth octet is the radio's own, and it's a sync like any other.
+    /// as the standard has them (#547), or name a cipher we don't know: one
+    /// alone may be a miscorrection. If the next runs on from it (the MI
+    /// LFSR), only the ninth octet or the cipher is the radio's own, and it's
+    /// a sync like any other. If not, where nothing better has said, two in a
+    /// row naming one cipher there is say the voice is under it.
     pub(super) fn heard(&mut self, es: Option<EncryptionSync>, active: bool, mut told: impl FnMut(TrackerOut)) -> Option<EncryptionSync> {
         let es = es?;
         if es.plausible() {
             self.odd = None;
             return Some(es);
         }
-        let before = std::mem::replace(&mut self.odd, Some(es).filter(EncryptionSync::names_cipher));
+        let before = std::mem::replace(&mut self.odd, Some(es).filter(|es| *es != EncryptionSync::default() && es.algid != crate::p25::voice::ALGID_CLEAR));
         self.odd?;
         let before = before.filter(|b| (b.algid, b.keyid) == (es.algid, es.keyid))?;
         let mut mi = es.mi;
@@ -415,7 +426,7 @@ impl Crypt {
         if mi != [0; 9] && next_mi(&before.mi) == mi {
             return Some(EncryptionSync { mi, ..es });
         }
-        if matches!(self.voice, Encryption::Unknown | Encryption::Hinted) {
+        if es.names_cipher() && matches!(self.voice, Encryption::Unknown | Encryption::Hinted) {
             self.set_voice(Encryption::Encrypted(es.algid), active).into_iter().for_each(&mut told);
             self.report_cipher(&es, active).into_iter().for_each(&mut told);
         }
@@ -443,12 +454,10 @@ impl Crypt {
     /// tell, at once), or the wrong key.
     pub(super) fn decrypted(&mut self, voice: Option<bool>) -> (bool, Option<TrackerOut>) {
         self.decrypting = true;
-        let Some(voice) = voice else {
-            return (true, (!std::mem::replace(&mut self.reported, true)).then_some(TrackerOut::Decrypted));
-        };
-        match self.check.frame(voice) {
-            Verdict::Right if !self.reported => {
-                self.reported = true;
+        let verdict = voice.map_or(Verdict::Right, |v| self.check.frame(v));
+        match verdict {
+            Verdict::Right if !self.reported || self.again => {
+                (self.reported, self.again) = (true, false);
                 (true, Some(TrackerOut::Decrypted))
             }
             Verdict::Wrong => {
@@ -479,13 +488,12 @@ pub struct VoiceOut {
 }
 
 /// What the air said about a slot (conventional channels match their rows
-/// by it): the talkgroup (or the radio called), the P25 NAC, DMR colour code or NXDN RAN, and the
+/// by it): who it is to (a talkgroup, or the radio called), the P25 NAC, DMR colour code or NXDN RAN, and the
 /// span of air the last [`VoiceDecoder::push`] heard voice in.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AirInfo {
-    pub talkgroup: Option<u32>,
-    /// `talkgroup` is a radio, called unit to unit (DMR, NXDN; P25's link control names no `talkgroup` then).
-    pub unit_to_unit: bool,
+    /// (P25's link control names a radio called only where [`VoiceTracker::callee`] says so.)
+    pub to: Option<Callee>,
     pub nac: Option<u16>,
     pub color_code: Option<u8>,
     pub ran: Option<u8>,
@@ -740,13 +748,13 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             site_nac: None,
         }),
         VoiceKind::Tdma => {
-            let mut tracker = TdmaTracker::new(spec.seed, spec.keys.clone()).sounding(spec.sound);
+            let mut tracker = TdmaTracker::new(spec.seed, spec.sound, spec.keys.clone());
             tracker.soft = spec.bank.soft;
             tracker.taps = spec.taps;
             Box::new(P25Tdma { bank: Bank::phase2(spec.rate, spec.bank), tracker, groups: Vec::new(), tout: Vec::new(), t0: spec.t0, rate: spec.rate })
         }
-        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
-        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
+        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed, spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
+        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed, spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
         VoiceKind::Analog | VoiceKind::Am if spec.audio => Box::new(Analog {
             kind: spec.kind,
             demod: Demod::Audio(AudioGate::new(spec.analog.squelch)),
@@ -1030,7 +1038,7 @@ impl VoiceDecoder for P25Fdma {
         if slot != 0 {
             return AirInfo::default();
         }
-        AirInfo { talkgroup: self.tracker.talkgroup(), nac: self.nac, air: self.air, ..Default::default() }
+        AirInfo { to: self.tracker.callee(), nac: self.nac, air: self.air, ..Default::default() }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.bank.offset_hz()
@@ -1076,7 +1084,7 @@ impl VoiceDecoder for P25Tdma {
         self.bank.quality()
     }
     fn air(&self, slot: u8) -> AirInfo {
-        AirInfo { talkgroup: self.tracker.talkgroup(slot as usize), ..Default::default() }
+        AirInfo { to: self.tracker.talkgroup(slot as usize).map(Callee::Group), ..Default::default() }
     }
     fn push(&mut self, iq: &[Complex32], out: &mut Vec<VoiceOut>) {
         self.bank.push(iq, &mut self.groups);
@@ -1140,7 +1148,7 @@ impl VoiceDecoder for Dmr {
         }
     }
     fn air(&self, slot: u8) -> AirInfo {
-        AirInfo { talkgroup: self.voice.talkgroup(slot), unit_to_unit: self.voice.private(slot), nac: None, color_code: self.voice.color_code(slot), ran: None, air: self.air[slot as usize & 1] }
+        AirInfo { to: self.voice.talkgroup(slot).map(|n| Callee::of(n, self.voice.private(slot))), nac: None, color_code: self.voice.color_code(slot), ran: None, air: self.air[slot as usize & 1] }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.rx.offset_hz()
@@ -1187,7 +1195,7 @@ impl VoiceDecoder for Nxdn {
         if slot != 0 {
             return AirInfo::default();
         }
-        AirInfo { talkgroup: self.voice.talkgroup(), unit_to_unit: self.voice.private(), nac: None, color_code: None, ran: self.voice.ran(), air: self.air }
+        AirInfo { to: self.voice.talkgroup().map(|n| Callee::of(n, self.voice.private())), nac: None, color_code: None, ran: self.voice.ran(), air: self.air }
     }
     fn offset_hz(&self) -> Option<f32> {
         self.rx.offset_hz()
@@ -1339,7 +1347,7 @@ impl Analog {
             Demod::Audio(_) => (Tap::FmDiscriminator, Vec::new()),
         };
         if !samples.is_empty() {
-            out.push(VoiceOut { slot: 0, out: TrackerOut::Tap(TapPiece { tap, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples }, notes: Vec::new() }) });
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Tap(TapPiece { tap, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples }, notes: Vec::new(), faded: false }) });
         }
         if !audio.is_empty() {
             out.push(VoiceOut { slot: 0, out: TrackerOut::AnalogAudio(audio) });
@@ -1409,14 +1417,14 @@ impl VoiceDecoder for Analog {
 }
 
 /// A voice channel's outputs for slots no call is on, a pre-roll's worth,
-/// each with the talkgroup the voice channel named for it then. A call put
+/// each with who the voice channel said it was to then. A call put
 /// on a slot later (the other TDMA slot of a channel already open) takes
 /// the latest not named for another talkgroup, as a new channel's pre-roll
 /// gives it its start: the control channel tells of a grant some time after
 /// the voice began.
 #[derive(Default)]
 struct Unclaimed {
-    outs: [VecDeque<(u64, Option<u32>, TrackerOut)>; SLOTS],
+    outs: [VecDeque<(u64, Option<Callee>, TrackerOut)>; SLOTS],
     /// TETRA: the usage marker each slot's audio was under before the first of them ([`TrackerOut::Marker`]).
     under: [Option<u8>; SLOTS],
     /// Channel samples decoded, and how many of them it keeps.
@@ -1448,24 +1456,24 @@ impl Unclaimed {
         }
     }
 
-    /// `voice`'s output `o` on `slot`, which no call is on: named for the talkgroup its air gives.
+    /// `voice`'s output `o` on `slot`, which no call is on: named for who its air says it is to.
     fn push(&mut self, voice: &dyn VoiceDecoder, slot: usize, o: TrackerOut) {
         if self.keep > 0 {
-            let tg = voice.air(slot as u8).talkgroup;
-            self.outs[slot % SLOTS].push_back((self.pos, tg, o));
+            let to = voice.air(slot as u8).to;
+            self.outs[slot % SLOTS].push_back((self.pos, to, o));
         } else {
             self.given(slot, &o);
         }
     }
 
-    /// What a call put on `slot` for `talkgroup` takes: the latest outputs
-    /// named for it, or for none yet (a transmission joined late). None: the
-    /// talkgroup the latest named (a tape's call, whose talkgroup it doesn't keep).
+    /// What a call to `to` put on `slot` takes: the latest outputs named for
+    /// it, or for nobody yet (a transmission joined late). None: whoever the
+    /// latest named (a tape's call, which doesn't keep who it is to).
     /// First, the usage marker they begin under.
-    fn claim(&mut self, slot: usize, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
+    fn claim(&mut self, slot: usize, to: Option<Callee>) -> impl Iterator<Item = TrackerOut> {
         let outs = std::mem::take(&mut self.outs[slot % SLOTS]);
-        let tg = talkgroup.or_else(|| outs.iter().rev().find_map(|(_, tg, _)| *tg));
-        let n = outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == tg).count();
+        let to = to.or_else(|| outs.iter().rev().find_map(|(_, to, _)| *to));
+        let n = outs.iter().rev().take_while(|(_, g, _)| g.is_none() || *g == to).count();
         let skip = outs.len() - n;
         let under = self.under[slot % SLOTS];
         outs.iter().for_each(|(_, _, o)| self.given(slot, o));
@@ -1488,11 +1496,11 @@ impl<T: Copy> Slots<T> {
         Slots { calls: [None; SLOTS], unclaimed: Unclaimed::new(keep) }
     }
 
-    /// `call` put on `slot`, granted for `talkgroup` (none: a tape's call, whose talkgroup it
-    /// doesn't keep): what the slot already heard, for it ([`Unclaimed::claim`]).
-    pub fn put(&mut self, slot: usize, call: T, talkgroup: Option<u32>) -> impl Iterator<Item = TrackerOut> {
+    /// `call` put on `slot`, granted to `to` (none: a tape's call, which doesn't keep
+    /// who it is to): what the slot already heard, for it ([`Unclaimed::claim`]).
+    pub fn put(&mut self, slot: usize, call: T, to: Option<Callee>) -> impl Iterator<Item = TrackerOut> {
         self.calls[slot % SLOTS] = Some(call);
-        self.unclaimed.claim(slot, talkgroup)
+        self.unclaimed.claim(slot, to)
     }
 
     /// `n` more channel samples decoded.
@@ -1554,7 +1562,7 @@ mod unclaimed_tests {
             ChannelQuality::default()
         }
         fn air(&self, _slot: u8) -> AirInfo {
-            AirInfo { talkgroup: self.0, ..Default::default() }
+            AirInfo { to: self.0.map(Callee::Group), ..Default::default() }
         }
     }
 
@@ -1570,15 +1578,15 @@ mod unclaimed_tests {
         u.push(&Names(None), 1, info(3));
         u.push(&Names(Some(9)), 1, info(4));
         u.push(&Names(Some(9)), 0, info(9));
-        assert_eq!(u.claim(1, Some(9)).collect::<Vec<_>>(), [info(2), info(3), info(4)], "not the other talkgroup's, nor the other slot's");
-        assert_eq!(u.claim(1, Some(9)).count(), 0, "taken once");
+        assert_eq!(u.claim(1, Some(Callee::Group(9))).collect::<Vec<_>>(), [info(2), info(3), info(4)], "not the other talkgroup's, nor the other slot's");
+        assert_eq!(u.claim(1, Some(Callee::Group(9))).count(), 0, "taken once");
         u.push(&Names(None), 1, info(5));
         u.advance(101);
         u.push(&Names(None), 1, info(6));
-        assert_eq!(u.claim(1, Some(9)).collect::<Vec<_>>(), [info(6)], "a pre-roll's worth");
+        assert_eq!(u.claim(1, Some(Callee::Group(9))).collect::<Vec<_>>(), [info(6)], "a pre-roll's worth");
         let mut off = Unclaimed::new(0);
         off.push(&Names(None), 0, info(1));
-        assert_eq!(off.claim(0, Some(9)).count(), 0, "no pre-roll: nothing kept");
+        assert_eq!(off.claim(0, Some(Callee::Group(9))).count(), 0, "no pre-roll: nothing kept");
         // A tape's call, its talkgroup not kept: the latest named, or all when none is.
         let mut t = Unclaimed::new(100);
         t.push(&Names(Some(7)), 0, info(1));
@@ -1597,10 +1605,10 @@ mod unclaimed_tests {
     fn a_slots_outputs_go_to_its_call_or_wait_for_one() {
         let info = |source: u32| TrackerOut::Info { source: Some(source), flags: crate::trunk::calls::Flags::default() };
         let mut s: Slots<u8> = Slots::new(100);
-        assert!(s.put(0, 1, Some(9)).next().is_none());
+        assert!(s.put(0, 1, Some(Callee::Group(9))).next().is_none());
         assert_eq!(s.sort(&Names(Some(9)), 0, info(1)), Some((1, info(1))));
         assert_eq!(s.sort(&Names(Some(9)), SLOTS + 1, info(2)), None, "slot 1 (counted on past the last): none on it");
-        assert_eq!(s.put(1, 2, Some(9)).collect::<Vec<_>>(), [info(2)]);
+        assert_eq!(s.put(1, 2, Some(Callee::Group(9))).collect::<Vec<_>>(), [info(2)]);
         assert_eq!(s.sort(&Names(Some(9)), 1, info(3)), Some((2, info(3))));
     }
 
@@ -1614,11 +1622,11 @@ mod unclaimed_tests {
         s.advance(101);
         s.sort(&Names(None), 1, info(1));
         s.sort(&Names(None), 1, TrackerOut::Marker(8));
-        assert_eq!(s.put(1, 1, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(7), info(1), TrackerOut::Marker(8)]);
-        assert_eq!(s.put(1, 2, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(8)], "as the last was told");
+        assert_eq!(s.put(1, 1, Some(Callee::Group(9))).collect::<Vec<_>>(), [TrackerOut::Marker(7), info(1), TrackerOut::Marker(8)]);
+        assert_eq!(s.put(1, 2, Some(Callee::Group(9))).collect::<Vec<_>>(), [TrackerOut::Marker(8)], "as the last was told");
         s.sort(&Names(None), 1, TrackerOut::Marker(9));
-        assert_eq!(s.put(1, 3, Some(9)).collect::<Vec<_>>(), [TrackerOut::Marker(9)]);
-        assert_eq!(s.put(0, 4, Some(9)).count(), 0, "another slot's");
+        assert_eq!(s.put(1, 3, Some(Callee::Group(9))).collect::<Vec<_>>(), [TrackerOut::Marker(9)]);
+        assert_eq!(s.put(0, 4, Some(Callee::Group(9))).count(), 0, "another slot's");
     }
 }
 

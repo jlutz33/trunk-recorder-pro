@@ -1145,6 +1145,11 @@ fn serve(a: &Args) {
         }
         Err(e) => fatal(&format!("web server on {addr}: {e}")),
     };
+    // What a kill in the middle of a write left. (Once it's known this isn't a second start of one running.)
+    let cleared: usize = [paths::data_dir(), paths::plugin_hold(), paths::interface_screenshots()].iter().map(|d| trunk_app::files::clear_temporary(d)).sum();
+    if cleared > 0 {
+        log::info!("{cleared} temporary file(s) deleted, left when the recorder was stopped in the middle of writing");
+    }
     // A folder served as an interface for this run (an author's test bench), on a port of its own.
     let dev = a.get("ui").map(|d| {
         let d = std::fs::canonicalize(d).unwrap_or_else(|e| fatal(&format!("--ui {d}: {e}")));
@@ -1282,8 +1287,7 @@ fn serve(a: &Args) {
         log::info!("DSP code: {}", trunk_core::dsp::simd::describe());
         log::info!("Capture Directory: {}", c.recording.capture_dir);
         // (Checked here, so why it can't take calls is said next to where it is; the monitor checks it again as it runs.)
-        ctx.folders.recordings.set_path(Path::new(&c.recording.capture_dir));
-        let _ = ctx.folders.recordings.check();
+        ctx.folders.check(&c);
         log::info!("Call store: {}", ctx.db.describe().unwrap_or_else(|| "off (the call files and recent calls only)".into()));
         let dir = if l.dir.is_empty() { config_path.parent().unwrap_or(Path::new(".")).join("logs") } else { config_path.parent().unwrap_or(Path::new(".")).join(&l.dir) };
         log::info!("Log Level: {} · Log to File: {}{} · System log: {}", level.unwrap_or(l.level).name(), l.file, if l.file { format!(" ({})", dir.display()) } else { String::new() }, l.syslog);
@@ -1305,8 +1309,8 @@ fn serve(a: &Args) {
     ctx.announce();
     // SoapyRemote servers announced on the local network: their radios, in Setup's list as they're found.
     let sources = { let weak = Arc::downgrade(&ctx); move || weak.upgrade().map(|c| c.config.lock().unwrap().sources.clone()).unwrap_or_default() };
-    let (hub, also) = (ctx.hub.clone(), sources.clone());
-    radio::soapyremote::watch(sources, move || runtime::publish(&hub, radio::radios(false, &also(), false)));
+    let (hub, asked, also) = (ctx.hub.clone(), ctx.radios_asked.clone(), sources.clone());
+    radio::soapyremote::watch(sources, move || asked.begin(radio::Look::default()).tell(&hub, &also()));
     // (Beside its icon: the Mac app's in the menu bar or Dock, Windows' by the clock.)
     desktop::run(&ctx.clone(), shown, move || {
         let rt = tokio::runtime::Runtime::new().unwrap_or_else(|e| fatal(&e.to_string()));

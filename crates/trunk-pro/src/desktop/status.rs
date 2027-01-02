@@ -1,7 +1,7 @@
 //! What the icon and its menu say ([`Now`]), and what the menu does ([`Recorder`]).
 
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
 
 use trunk_app::protocol::Phase;
 use trunk_recorder_plugin::Level;
@@ -60,15 +60,15 @@ pub enum Line {
 }
 
 impl Now {
-    /// As the recorder is now; `not_started`: why the menu's own Start didn't.
-    pub fn of(ctx: &Ctx, not_started: Option<String>, others: bool) -> Now {
+    /// As the recorder is now; `others`: [`Now::others`].
+    pub fn of(ctx: &Ctx, others: bool) -> Now {
         let name = ctx.config.lock().unwrap().server.name.trim().to_string();
         let (phase, error) = {
             let p = ctx.phase.lock().unwrap();
             (p.phase, p.error.clone())
         };
         let levels: Vec<Level> = ctx.problems.lock().unwrap().all().iter().map(|p| p.level).filter(|&l| l >= Level::Warning).collect();
-        Now { name, port: ctx.interfaces.builtin_port(), others, phase, calls: ctx.calls_now.load(Ordering::Relaxed), problems: levels.len(), worst: levels.into_iter().max(), error: error.or(not_started).filter(|_| phase == Phase::Idle), downloaded: ctx.updates.download().map(|d| d.version) }
+        Now { name, port: ctx.interfaces.builtin_port(), others, phase, calls: ctx.calls_now.load(Ordering::Relaxed), problems: levels.len(), worst: levels.into_iter().max(), error: error.filter(|_| phase == Phase::Idle), downloaded: ctx.updates.download().map(|d| d.version) }
     }
 
     /// Under the mark: which recorder it is, while there are others to tell it from. Brief, the menu bar
@@ -154,25 +154,16 @@ pub struct Recorder {
     ctx: Weak<Ctx>,
     /// What Open opens.
     url: String,
-    /// Why the menu's Start didn't.
-    not_started: Arc<Mutex<Option<String>>>,
 }
 
 impl Recorder {
     pub fn new(ctx: &Arc<Ctx>, url: String) -> Recorder {
-        Recorder { ctx: Arc::downgrade(ctx), url, not_started: Arc::default() }
+        Recorder { ctx: Arc::downgrade(ctx), url }
     }
 
     /// As it is now; `others`: [`Now::others`].
     pub fn now(&self, others: bool) -> Now {
-        let mut not_started = self.not_started.lock().unwrap();
-        let Some(ctx) = self.ctx.upgrade() else { return Now::default() };
-        let now = Now::of(&ctx, not_started.clone(), others);
-        if now.phase != Phase::Idle {
-            // (Started since, from the menu or the dashboard: that failure is past.)
-            *not_started = None;
-        }
-        now
+        self.ctx.upgrade().map_or_else(Now::default, |ctx| Now::of(&ctx, others))
     }
 
     pub fn open(&self) {
@@ -180,12 +171,10 @@ impl Recorder {
     }
 
     pub fn start(&self) {
-        let why = self.not_started.clone();
-        *why.lock().unwrap() = None;
-        self.aside(move |ctx| {
+        self.aside(|ctx| {
+            // (Why not is the phase's, which the icon and the dashboard both show.)
             if let Err(e) = ctx.begin_recording() {
                 log::error!("Not started: {e}");
-                *why.lock().unwrap() = Some(e);
             }
         });
     }
@@ -316,15 +305,28 @@ mod tests {
     fn it_reads_the_recorders_state() {
         let dir = crate::db::TestDir::new("mac-status");
         let ctx = crate::runtime::test_ctx(&dir);
-        assert_eq!(Now::of(&ctx, Some("no radio".into()), false).trouble().as_deref(), Some("no radio"));
         ctx.set_phase(Phase::Running, None, false);
         ctx.calls_now.store(2, Ordering::Relaxed);
-        let now = Now::of(&ctx, Some("no radio".into()), false);
-        assert_eq!((now.line().as_str(), now.error), ("Recording · 2 calls", None), "recording since: that Start's failure is past");
+        assert_eq!(Now::of(&ctx, false).line(), "Recording · 2 calls");
         ctx.set_phase(Phase::Idle, None, false);
         let port = ctx.interfaces.builtin_port();
-        assert_eq!(Now::of(&ctx, None, false), Now { port, ..Default::default() }, "no calls once stopped");
+        assert_eq!(Now::of(&ctx, false), Now { port, ..Default::default() }, "no calls once stopped");
         ctx.config.lock().unwrap().server.name = " Attic ".into();
-        assert_eq!(Now::of(&ctx, None, true).heading(), Some(format!("Attic · port {port}")));
+        assert_eq!(Now::of(&ctx, true).heading(), Some(format!("Attic · port {port}")));
+    }
+
+    /// A Start that failed says why, whoever asked for it, until the next: then it's past, though the icon wasn't
+    /// drawn meanwhile (a Mac's in the Dock alone).
+    #[test]
+    fn a_failed_start_is_said_until_the_next() {
+        let dir = crate::db::TestDir::new("mac-not-started");
+        let ctx = crate::runtime::test_ctx(&dir);
+        let recorder = Recorder::new(&ctx, String::new());
+        let why = ctx.begin_recording().unwrap_err();
+        assert_eq!(recorder.now(false).error, Some(why));
+        ctx.set_phase(Phase::Starting, None, false);
+        ctx.set_phase(Phase::Running, None, false);
+        ctx.set_phase(Phase::Idle, None, false);
+        assert_eq!(recorder.now(false).error, None, "recorded since, and stopped");
     }
 }

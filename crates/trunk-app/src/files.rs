@@ -9,6 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 /// Why a file or folder couldn't be written: `why`, in a few words;
 /// `detail`, what was being done and what the system said; `fix`, what to
@@ -183,6 +184,38 @@ pub fn unique() -> String {
     format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// Whether `id` is one [`unique`] makes.
+pub fn is_unique(id: &str) -> bool {
+    id.split_once('-').is_some_and(|(pid, n)| [pid, n].iter().all(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// How long a temporary file of [`replace`] is left before [`clear_temporary`] takes it: far longer than one is ever there.
+const TEMPORARY_LEFT: Duration = Duration::from_secs(3600);
+
+/// The name of the file [`replace`] makes before it's `name`.
+fn temporary(name: &str) -> String {
+    format!(".{name}.{}.tmp", unique())
+}
+
+/// Whether `file` is a name [`temporary`] gives.
+fn is_temporary(file: &str) -> bool {
+    file.strip_prefix('.').and_then(|f| f.strip_suffix(".tmp")?.rsplit_once('.')).is_some_and(|(name, id)| !name.is_empty() && is_unique(id))
+}
+
+/// Delete what [`write_atomic`], [`write_private`] and [`link`] left in `dir` (not in its folders) when the process was
+/// killed in the middle of one; how many. By age, not by the process in the name: another may be writing there now, and
+/// in a container each has the same number.
+pub fn clear_temporary(dir: &Path) -> usize {
+    clear_leftovers(dir, TEMPORARY_LEFT, is_temporary)
+}
+
+/// Delete the files in `dir` with a name that's `ours`, last written `age` ago or more; how many.
+pub fn clear_leftovers(dir: &Path, age: Duration, ours: impl Fn(&str) -> bool) -> usize {
+    let old = |m: fs::Metadata| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= age));
+    let left = fs::read_dir(dir).into_iter().flatten().flatten().filter(|f| f.file_name().to_str().is_some_and(&ours) && f.metadata().is_ok_and(old));
+    left.filter(|f| fs::remove_file(f.path()).is_ok()).count()
+}
+
 /// Write `data` to `path` so that a crash or power cut leaves the old file
 /// or the new one, never part of either: into a temporary file beside it
 /// (its own: another may be writing `path` too), flushed to disk, then renamed over it.
@@ -213,7 +246,7 @@ fn written(data: &[u8], create: impl Fn(&Path) -> std::io::Result<File>) -> impl
 /// `path` becomes the file `make` makes, all at once: made beside it, then renamed over it.
 fn replace(path: &Path, make: impl Fn(&Path) -> std::io::Result<()>) -> Result<(), Problem> {
     let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", unique()));
+    let tmp = path.with_file_name(temporary(&name));
     let done = make(&tmp).map_err(|e| Problem::of(Doing::Write, &tmp, &e)).and_then(|()| rename(&tmp, path));
     // (Renaming one name of a file over another of its names does nothing, and leaves both.)
     let _ = fs::remove_file(&tmp);
@@ -314,6 +347,29 @@ mod tests {
         }
         remove_file(&d.join("not-there")).unwrap();
         remove_dir_all(&d).unwrap();
+        remove_dir_all(&d).unwrap();
+    }
+
+    /// A write cut short by a kill leaves its temporary file: it goes once it's old, and nothing else does, not one
+    /// being written now nor a file of somebody's with a name like it.
+    #[test]
+    fn writes_cut_short_are_cleared() {
+        let d = dir("leftovers");
+        make_dir(&d.join(".config.json.12-3.tmp.d")).unwrap();
+        make_dir(&d.join(".folder.12-3.tmp")).unwrap();
+        let left = [temporary("config.json"), ".network-id.1-0.tmp".into()];
+        let kept = ["config.json", "config.json.12-3.tmp", ".config.json.tmp", ".config.json.12.tmp", ".config.json.a-3.tmp", ".config.json.12-3.tmp.bak", "..12-3.tmp", ".12-3.tmp"];
+        for n in left.iter().map(String::as_str).chain(kept) {
+            write(&d.join(n), "x").unwrap();
+        }
+        assert_eq!(clear_temporary(&d), 0, "new: one may be being written");
+        for n in left.iter().map(String::as_str).chain(kept) {
+            File::options().write(true).open(d.join(n)).unwrap().set_modified(std::time::SystemTime::now() - TEMPORARY_LEFT).unwrap();
+        }
+        assert_eq!(clear_temporary(&d), 2);
+        assert!(kept.iter().all(|n| d.join(n).exists()) && left.iter().all(|n| !d.join(n).exists()));
+        assert!(d.join(".folder.12-3.tmp").is_dir());
+        assert_eq!(clear_temporary(&d.join("not-there")), 0);
         remove_dir_all(&d).unwrap();
     }
 

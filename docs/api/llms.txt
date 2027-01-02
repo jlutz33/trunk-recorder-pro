@@ -299,7 +299,8 @@ SystemStatus: one running system (rec.status.systems): the trunked ones, then th
   ones (sites: [], conventionalOpen: channels open now)
   index (the `system` its calls carry), shortName, activeCalls, recording,
   callsConcluded, sites: SiteStatus[], share (shared with the directory: { state: "needsCallSign" |
-  "waiting" | "shared" | "error", … }, else null)
+  "waiting" | "shared" | "error", …, retryS (on "error": when it's tried again, Unix s; null while it's
+  being tried) }, else null)
   (patches are in decodeDetail)
 
 SiteStatus: one of its sites, each following its own control channel
@@ -355,9 +356,10 @@ From the recorder:
                access: "listen" | "control", what this connection may do; user: who signed in
                capabilities: what it can do beyond recording, of "service" (quit, files by path, log,
                M4A), "drivers" (USRP/Airspy/SoapySDR), "plugins", "interfaces", "host", "keys",
-               "tuneGain", "releaseRadio", "audioOpus", "deflateText" (?deflate=1, below), "calls" (the call store: callsQuery), "history" (statsQuery further back than a
+               "tuneGain", "releaseRadio", "audioOpus", "deflateText" (?deflate=1, below), "macIcon" (it is the Mac
+               app: server.macIcon says where its icon is), "calls" (the call store: callsQuery), "history" (statsQuery further back than a
                week: 30d, 90d, 1y). The desktop app has all ("calls" and "history" while its
-               call store is open); the browser build none. Show only what works.
+               call store is open, "macIcon" as the Mac app); the browser build none. Show only what works.
   config       { config, version }: on connecting, and when someone changes it
   configSaved  { version, error? }: answers your setConfig; error when the edit wasn't taken
                (the config changed elsewhere meanwhile) or couldn't be saved
@@ -425,7 +427,8 @@ To the recorder:
   { type: "subscribe", topics: ["log", "spectrum:0", "rf:0", "decode:<shortName>", "platform", "unit"] }
   A command it can't read (unknown type, a missing field) is answered with an error message.
   { type: "listRadios" } / { type: "findRadios" }   the radios found (→ radios, control access; findRadios also
-    searches USRP and SoapySDR and asks radios on the network: a few seconds)
+    searches USRP and SoapySDR and asks radios on the network: a few seconds, and tells every connection with
+    control what it found)
   (more in protocol.ts: survey, plugins, …)
 Listening is per connection. Send listen again after every hello (each reconnect).
 system is a system's short name; you get its audio from whichever of its sites carries the call.

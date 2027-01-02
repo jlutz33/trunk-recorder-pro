@@ -31,7 +31,7 @@ A number outside its range is used as the nearest end of it (the log says so): s
 | `prerollS` | | `1` | number | Seconds of air from before each grant added to the start of a trunked call, 0–3. Each radio keeps this much of its samples in memory, 0.3 s at least (what conventional calls start with), whatever it records: at 2.4 MS/s, 0.3 s used about 17 MiB less than 1 s per radio, measured on a Pi 4 and a PC. Less keeps less of the air before a grant |
 | `maxRecorders` | | `32` | integer | Calls recorded at once, across all trunked systems, 1–256 |
 | `callTimeoutS` | | `3` | number | Per system. A call ends this long after its last grant or update came in (or its last audio), s. Trunk Recorder checks once a second, so the same value there ends calls up to 2 s later. 1–30 |
-| `conversationMode` | | `true` | bool | Per system (trunked and conventional). **Conversations**: a call holds a talkgroup's transmissions until it's quiet for `callTimeoutS`. `false`: each transmission is a call of its own, ended by its voice channel's terminator (P25, DMR, NXDN; EDACS ProVoice, which sends none: its frames stopped for 0.5 s; analog: its squelch shut for 0.5 s), the next transmission's audio on its channel, or else `callTimeoutS`; so on a system with several sites the best copy of each transmission is kept. Setup suggests `false` for a system with several sites. See [multi-site](../guides/multi-site.md#calls-heard-on-several-sites) |
+| `conversationMode` | | `true` | bool | Per system (trunked and conventional). **Conversations**: a call holds a talkgroup's transmissions until it's quiet for `callTimeoutS`. `false`: each transmission is a call of its own, ended by its voice channel's terminator (P25, DMR, NXDN; EDACS ProVoice, which sends none: its frames stopped for 1 s; analog: its squelch shut for 0.5 s), the next transmission's audio on its channel, or else `callTimeoutS`; so on a system with several sites the best copy of each transmission is kept. Setup suggests `false` for a system with several sites. See [multi-site](../guides/multi-site.md#calls-heard-on-several-sites) |
 | `recordUnknown` | | `true` | bool | Per system. Record talkgroups that aren't in the talkgroup file. Only matters when there is a talkgroup file; a talkgroup patched with a listed one is recorded anyway, and a conventional row with a name of its own counts as listed |
 | `recordEncrypted` | | `false` | bool | Per system. Keep calls flagged encrypted (by the grant or the talkgroup's `Mode`), with their radios, even with no audio. Encrypted transmissions are always left out of the audio, unless decrypted (see [systems.md](systems.md#encryption-keys-keys)). Config only: not in the interface |
 | `recordUnitToUnit` | | `true` | bool | Per system. Record P25 individual calls: unit-to-unit (private) and telephone interconnect |
@@ -41,6 +41,7 @@ A number outside its range is used as the nearest end of it (the log says so): s
 | `maxCallS` | | `0` | number | Per system. Save a call this long and carry on in a new one, s; nothing is lost. `0`: parts of 600 s, so a stuck carrier never records without bound. 0–3600 |
 | `minTransmissionS` | | `0` | number | Per system. Leave out transmissions shorter than this (key-ups, data bursts), s. `0` keeps all. 0–10 |
 | `normalizeAudio` | | `true` | bool | Per system. Bring every call's speech to the same loudness (about −14 LUFS, peaks limited to −2.5 dBFS) |
+| `normalizeBy` | | `"call"` | string | Per system. What `normalizeAudio` brings to one loudness by itself: `"call"`, the whole call by one gain, or `"transmission"`, each transmission in it, and each page or other pattern of tones, by its own. Any case; anything else is refused when the config is read. Nothing with `normalizeAudio` off. See [Each call or each transmission](../guides/recordings.md#each-call-or-each-transmission) |
 | `digitalLevelDb` | | `0` | number | Per system. Then raise or lower digital calls by this much, dB; the limiter keeps them from clipping. ±20 |
 | `analogLevelDb` | | `0` | number | Per system. The same for analog calls |
 | `vocoder` | | `"radio"` | string | Per system. What plays P25 Phase 1 and ProVoice calls: `"standard"`, `"radio"`, `"enhanced"` or `"mbelib"`; any case, and anything else is refused when the config is read. (`"fixed"`, which every config saved by 0.8.6 or before says unless another was chosen, becomes the default, and a system's own is taken out: that decoder is gone, and `"standard"` is the nearest to it.) What each sounds like: [How digital voice sounds](../guides/recordings.md#how-digital-voice-sounds) |
@@ -128,7 +129,8 @@ beside the rows in **Setup → Recording → Advanced → Signal taps**.
 Each **transmission** on a channel is a stream with files of its own, since a channel is only
 decoded while there is something on it. A stream ends at the air's terminator, when the squelch
 closes, after half a second of nothing, or when the channel is closed; a carrier that never drops
-is cut every 10 minutes. The files are written when the stream ends, beside the system's calls:
+is cut every 10 minutes. Digital voice that comes back after a fade goes on in its stream, so one whose terminator
+was missed ends up to 3 seconds later. The files are written when the stream ends, beside the system's calls:
 
 ```
 <captureDir>/<shortName>/<year>/<month>/<day>/<start>_<freqHz>-tap_<stream>.<tap>.wav
@@ -171,7 +173,7 @@ above. A rule left out follows the global `recording`.
 |---|---|
 | `callTimeoutS`, `minCallS`, `maxCallS`, `minTransmissionS`, `digitalLevelDb`, `analogLevelDb`, `quietDb`, `denoiseDb`, `toneSteadyDb` | number |
 | `conversationMode`, `recordUnknown`, `recordEncrypted`, `recordUnitToUnit`, `keepSilentCalls`, `keepNoiseCalls`, `normalizeAudio`, `archiveWav`, `archiveM4a`, `callLog`, `archiveFilesOnFailure`, `dataOnly` | bool |
-| `filenameFormat`, `vocoder`, `ambeVocoder` | string |
+| `filenameFormat`, `normalizeBy`, `vocoder`, `ambeVocoder` | string |
 
 Other keys in a system's `recording` (`captureDir`, `maxRecorders` and the like) are recorder-wide only;
 they're ignored there and dropped on save.
