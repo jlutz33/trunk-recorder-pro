@@ -3906,11 +3906,16 @@ pub struct MonitorSettings {
     /// Ask GitHub once a day for the app's latest release: the dashboard
     /// says when there's a newer one. Applies at once.
     pub check_updates: bool,
+    /// Have the update helper download a newer release's file for this
+    /// computer, where the app came with one (the Mac app, Windows'
+    /// launcher): it's started for that alone. Nothing is installed.
+    /// Applies at once.
+    pub download_updates: bool,
 }
 
 impl Default for MonitorSettings {
     fn default() -> Self {
-        MonitorSettings { check_hosts: Vec::new(), check_every_s: 15, network_checks: true, time_server: "pool.ntp.org".into(), clock_warn_ms: 250.0, check_updates: true }
+        MonitorSettings { check_hosts: Vec::new(), check_every_s: 15, network_checks: true, time_server: "pool.ntp.org".into(), clock_warn_ms: 250.0, check_updates: true, download_updates: true }
     }
 }
 

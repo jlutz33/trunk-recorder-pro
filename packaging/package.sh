@@ -7,7 +7,8 @@
 #   (browser: <binary> is the built web/dist-web folder)
 #
 # Writes into <out-dir>:
-#   macos    trunk-pro-<v>-macos.dmg               Trunk Recorder Pro.app (universal)
+#   macos    trunk-pro-<v>-macos.dmg               Trunk Recorder Pro.app (universal), and in it the update helper's
+#                                                  app, made of trunk-pro-updater from beside <binary>
 #            trunk-pro-<v>-macos-universal.tar.gz  the command-line binary
 #   linux-*  trunk-pro-<v>-linux-<arch>.tar.gz     binary (glibc ≥ 2.28), install.sh, udev rule, service, menu entry
 #   windows  trunk-pro-<v>-windows-x86_64.zip      trunk-pro.exe, and trunk-pro-launcher.exe from beside <binary>
@@ -59,14 +60,22 @@ macos)
   sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
   cp "$root/packaging/icons/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
   docs "$app/Contents/Resources" # in the app, before it's signed: the DMG's window holds only what to drag where
+  # The update helper (crates/trunk-pro-updater): an app of its own inside this one, which the recorder starts to
+  # download a newer release. By its name the recorder finds it, and the system says who is asking for the network.
+  helper="$app/Contents/Helpers/Trunk Recorder Pro Updater.app"
+  mkdir -p "$helper/Contents/MacOS"
+  cp "$(dirname "$bin")/trunk-pro-updater" "$helper/Contents/MacOS/trunk-pro-updater"
+  chmod 755 "$helper/Contents/MacOS/trunk-pro-updater"
+  sed "s/@VERSION@/$version/g" "$root/packaging/macos/updater-Info.plist" > "$helper/Contents/Info.plist"
   # Signs the app, or the bare binary in the tarball, which needs its own
   # signature: one copied out of the signed app still seals the app's
   # Info.plist and resources, fails to verify and is killed at launch.
-  sign() { # <app or binary>
+  sign() { # <app or binary> [identifier] [entitlements]
+    id=${2:-org.trunkrecorder.pro}
     if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
-      codesign --force --options runtime --timestamp --identifier org.trunkrecorder.pro --entitlements "$root/packaging/macos/entitlements.plist" --sign "$MACOS_SIGN_IDENTITY" "$1"
+      codesign --force --options runtime --timestamp --identifier "$id" ${3:+--entitlements "$3"} --sign "$MACOS_SIGN_IDENTITY" "$1"
     else
-      codesign --force --identifier org.trunkrecorder.pro --sign - "$1"
+      codesign --force --identifier "$id" --sign - "$1"
     fi
     codesign --verify --strict "$1"
   }
@@ -76,7 +85,9 @@ macos)
       case "$1" in *.dmg) xcrun stapler staple "$1" ;; esac
     fi
   }
-  sign "$app"
+  # (From the inside out: the app's signature seals the helper's. The helper loads nobody else's libraries.)
+  sign "$helper" org.trunkrecorder.pro.updater
+  sign "$app" org.trunkrecorder.pro "$root/packaging/macos/entitlements.plist"
   ln -s /Applications "$work/dmg/Applications"
   # The window Finder opens: its picture and layout, made by packaging/macos/dmg/make.py.
   cp "$root/packaging/macos/dmg/background.tiff" "$work/dmg/.background.tiff"
@@ -99,7 +110,7 @@ macos)
   d="$work/trunk-pro-$version-macos-universal"
   mkdir -p "$d"
   install -m755 "$bin" "$d/trunk-pro"
-  sign "$d/trunk-pro"
+  sign "$d/trunk-pro" org.trunkrecorder.pro "$root/packaging/macos/entitlements.plist"
   "$d/trunk-pro" --version
   (cd "$work" && ditto -c -k "$d/trunk-pro" cli.zip)
   notarize "$work/cli.zip"

@@ -372,8 +372,8 @@ impl Release {
         let rel = release_json(&owner, &repo, tag.as_deref())?;
         let tag = rel["tag_name"].as_str().unwrap_or_default().to_string();
         let files = files_of(&rel);
-        let sums_url = files.get("SHA256SUMS").ok_or_else(|| format!("{owner}/{repo} {tag} has no SHA256SUMS: it wasn't made with {made_with}"))?;
-        let sums = parse_sums(&String::from_utf8_lossy(&http::get(sums_url, 1 << 20, Duration::from_secs(30))?));
+        let sums_url = files.get(SUMS).ok_or_else(|| format!("{owner}/{repo} {tag} has no {SUMS}: it wasn't made with {made_with}"))?;
+        let sums = sums_at(sums_url)?;
         Ok(Release { owner, repo, tag, files, sums })
     }
 
@@ -414,13 +414,23 @@ pub struct Latest {
     pub page: String,
     /// Its files' download URLs, by name.
     pub files: BTreeMap<String, String>,
+    /// Its `SHA256SUMS`, by file name: empty until asked for ([`Latest::with_sums`]).
+    pub sums: BTreeMap<String, String>,
+}
+
+impl Latest {
+    /// With its files' checksums, as far as the release has them yet.
+    pub fn with_sums(self) -> Latest {
+        let sums = self.files.get(SUMS).and_then(|url| sums_at(url).ok()).unwrap_or_default();
+        Latest { sums, ..self }
+    }
 }
 
 pub fn latest_release(repository: &str) -> Result<Latest, String> {
     let (owner, repo, _) = parse_github(repository)?;
     let rel = release_json(&owner, &repo, None)?;
     match (rel["tag_name"].as_str(), rel["html_url"].as_str()) {
-        (Some(tag), Some(page)) => Ok(Latest { tag: tag.to_string(), page: page.to_string(), files: files_of(&rel) }),
+        (Some(tag), Some(page)) => Ok(Latest { tag: tag.to_string(), page: page.to_string(), files: files_of(&rel), sums: BTreeMap::new() }),
         _ => Err(format!("{owner}/{repo}'s latest release has no tag")),
     }
 }
@@ -429,6 +439,14 @@ pub fn latest_release(repository: &str) -> Result<Latest, String> {
 fn files_of(rel: &Value) -> BTreeMap<String, String> {
     let assets = rel["assets"].as_array().into_iter().flatten();
     assets.filter_map(|a| Some((a["name"].as_str()?.to_string(), a["browser_download_url"].as_str()?.to_string()))).collect()
+}
+
+/// A release's file with every other file's checksum.
+const SUMS: &str = "SHA256SUMS";
+
+/// The checksums in the `SHA256SUMS` at `url`, by file name.
+fn sums_at(url: &str) -> Result<BTreeMap<String, String>, String> {
+    Ok(parse_sums(&String::from_utf8_lossy(&http::get(url, 1 << 20, Duration::from_secs(30))?)))
 }
 
 fn parse_sums(text: &str) -> BTreeMap<String, String> {

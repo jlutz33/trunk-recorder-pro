@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/trunk-core", "crates/trunk-app", "crates/trunk-pro", "crates/trunk-pro-launcher", "crates/trunk-web", "crates/trunk-recorder-plugin", "crates/rtlsdr-nusb", "crates/libairspy-rs"]
+members = ["crates/trunk-core", "crates/trunk-app", "crates/trunk-pro", "crates/trunk-pro-launcher", "crates/trunk-pro-updater", "crates/trunk-web", "crates/trunk-recorder-plugin", "crates/rtlsdr-nusb", "crates/libairspy-rs"]
 
 [workspace.package]
 version = "0.9.1"
@@ -15,6 +15,7 @@ repository = "https://github.com/TrunkRecorder/trunk-recorder-pro"
 trunk-core = { path = "crates/trunk-core" }
 trunk-app = { path = "crates/trunk-app" }
 trunk-recorder-plugin = { path = "crates/trunk-recorder-plugin", default-features = false }
+trunk-pro-updater = { path = "crates/trunk-pro-updater" }
 rustfft = "6"
 num-complex = "0.4"
 serde = { version = "1", features = ["derive"] }

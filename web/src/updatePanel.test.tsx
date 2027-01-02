@@ -30,15 +30,18 @@ test("In Docker the panel has the command to run; elsewhere the downloads", () =
   for (const html of [docker, other]) assert.ok(html.includes(`href="${update.url}"`));
 });
 
-test("Its file for the recorder's computer is a click away, and where it is once the updater has it", () => {
+test("Its file for the recorder's computer is a click away, and where it is once the update helper has it", () => {
   const file = { name: "trunk-pro-0.9.0-macos.dmg", url: "https://github.com/TrunkRecorder/trunk-recorder-pro/releases/download/v0.9.0/trunk-pro-0.9.0-macos.dmg" };
   const link = panel(false, { file });
   assert.ok(link.includes(`href="${file.url}"`) && link.includes(`href="${update.url}"`));
   assert.match(text(link), /Download for the recorder(&#x27;|')s computer Release notes Close/);
-  const downloaded = "/Users/me/Library/Application Support/trunk-pro/updates/trunk-pro-0.9.0-macos.dmg";
-  const ready = panel(false, { file, downloaded });
-  assert.ok(text(ready).includes(`${downloaded} Copy Release notes Close`) && !ready.includes(file.url), "not to be downloaded twice");
-  const failed = panel(false, { file, notDownloaded: "No answer." });
-  assert.ok(failed.includes(file.url) && /couldn(&#x27;|')t download it: No answer\./.test(text(failed)));
-  assert.ok(!panel(true, { file }).includes(file.url), "a container isn't updated with a download");
+  const path = "/Users/me/Library/Application Support/trunk-pro/updates/trunk-pro-0.9.0-macos.dmg";
+  const ready = panel(false, { file, download: { state: "ready", path } });
+  assert.ok(text(ready).includes(`${path} Copy Release notes Close`) && !ready.includes(file.url), "not to be downloaded twice");
+  const coming = panel(false, { file, download: { state: "downloading" } });
+  assert.ok(/Downloading it to the recorder(&#x27;|')s computer… Release notes Close/.test(text(coming)) && !coming.includes(file.url));
+  const failed = panel(false, { file, download: { state: "failed", why: "No answer." } });
+  assert.ok(failed.includes(file.url) && text(failed).includes("Not downloaded: No answer."));
+  const docker = panel(true, { file, download: { state: "ready", path } });
+  assert.ok(!docker.includes(file.url) && !docker.includes(path), "a container isn't updated with a download");
 });

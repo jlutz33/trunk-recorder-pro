@@ -3929,6 +3929,7 @@ dependencies = [
  "tokio-tungstenite",
  "trunk-app",
  "trunk-core",
+ "trunk-pro-updater",
  "trunk-recorder-plugin",
  "tungstenite",
  "ureq",
@@ -3943,8 +3944,18 @@ dependencies = [
 name = "trunk-pro-launcher"
 version = "0.9.1"
 dependencies = [
+ "trunk-pro-updater",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "trunk-pro-updater"
+version = "0.9.1"
+dependencies = [
+ "libc",
+ "sha2",
+ "ureq",
 ]
 
 [[package]]

@@ -41,7 +41,7 @@ thread_local! {
 pub fn run(ctx: &Arc<Ctx>, url: String, serve: impl FnOnce() + Send + 'static) {
     let Some(mtm) = MainThreadMarker::new().filter(|_| super::in_app()) else { return serve() };
     let app = NSApplication::sharedApplication(mtm);
-    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default(), clicked: Cell::default() });
+    let delegate = Delegate::new(mtm, Ivars { recorder: Recorder::new(ctx, url), item: RefCell::default(), shown: RefCell::default(), leaving: Cell::default(), done: Cell::default(), announced: Cell::default(), clicked: Cell::default() });
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.setMainMenu(Some(&delegate.main_menu()));
     // (Read first: placing it reads the config too, for the name.)
@@ -99,6 +99,8 @@ struct Ivars {
     /// AppKit was told to wait for the server's end.
     leaving: Cell<bool>,
     done: Cell<bool>,
+    /// A download was announced: the app has had a notification to click.
+    announced: Cell<bool>,
     /// The notification was last clicked.
     clicked: Cell<Option<Instant>>,
 }
@@ -114,17 +116,22 @@ define_class!(
 
     unsafe impl NSApplicationDelegate for Delegate {
         /// Opened again (Finder, a click in the Dock): macOS asks the running one. It does for a click on the
-        /// notification too, which shows a file instead: whichever comes first, that's known a moment later.
+        /// notification too, which shows a file instead: once there has been one to click, which of the two it
+        /// was is known a moment later, whichever comes first.
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopened(&self, _app: &NSApplication, _windows: bool) -> bool {
-            std::thread::spawn(|| {
-                std::thread::sleep(CLICK);
-                on_main(|d| {
-                    if d.ivars().clicked.get().is_none_or(|t| t.elapsed() > 2 * CLICK) {
-                        d.ivars().recorder.open();
-                    }
+            if self.ivars().announced.get() {
+                std::thread::spawn(|| {
+                    std::thread::sleep(CLICK);
+                    on_main(|d| {
+                        if d.ivars().clicked.get().is_none_or(|t| t.elapsed() > 2 * CLICK) {
+                            d.ivars().recorder.open();
+                        }
+                    });
                 });
-            });
+            } else {
+                self.ivars().recorder.open();
+            }
             false
         }
 
@@ -190,6 +197,7 @@ define_class!(
             self.refresh();
             if let Some((title, text, version)) = self.ivars().recorder.to_announce() {
                 self.ivars().recorder.announced(&version);
+                self.ivars().announced.set(true);
                 notify::show(title, text);
             }
         }

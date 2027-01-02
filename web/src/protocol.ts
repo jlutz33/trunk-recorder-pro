@@ -970,6 +970,8 @@ export interface MonitorSettings {
   clockWarnMs: number;
   /** Ask GitHub once a day for the app's latest release: the dashboard says when there's a newer one (default true). Applies at once. */
   checkUpdates: boolean;
+  /** Have the update helper download a newer release's file for the recorder's computer, where the app came with one (`platform.updateHelper`: the Mac app, Windows' launcher); it's started for that alone, and nothing is installed (default true). Applies at once. */
+  downloadUpdates: boolean;
 }
 
 /**
@@ -2726,6 +2728,9 @@ export interface Reach {
   advertised?: string;
 }
 
+/** How a newer release's download to the recorder's computer is going: under way, there (`path`), or not made (`why`, for the user; tried again every hour). */
+export type UpdateDownload = { state: "downloading" } | { state: "ready"; path: string } | { state: "failed"; why: string };
+
 /** A newer release of the app. */
 export interface NewerRelease {
   version: string;
@@ -2733,10 +2738,8 @@ export interface NewerRelease {
   url: string;
   /** Its file for the recorder's computer, when it has one. */
   file?: { name: string; url: string };
-  /** Where that is on the recorder's computer, once the updater (a program of its own, for a Mac and Windows) has downloaded it. Not sent to listen-only connections. */
-  downloaded?: string;
-  /** Why the updater couldn't download it (tried again every hour). Not sent to listen-only connections. */
-  notDownloaded?: string;
+  /** That file's download there, by the update helper: absent when there's to be none (no helper, `monitor.downloadUpdates` off, a release without checksums). Not sent to listen-only connections. */
+  download?: UpdateDownload;
 }
 
 /** The computer, as last sampled (desktop app). Missing values are listed in `unavailable`. */
@@ -2757,6 +2760,8 @@ export interface PlatformInfo {
   spotlight?: { path: string; state: "indexed" | "excluded" | "unknown"; why: string } | null;
   /** A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off. */
   update?: NewerRelease | null;
+  /** This install came with the update helper, which downloads a newer release's file (the Mac app; Windows with `trunk-pro-launcher.exe` beside the recorder). */
+  updateHelper?: boolean;
   /** With a TETRA system set up: where the recorder looks for its speech codec's tables (ETSI's EN 300 395-2 archive) and whether they're there (looked for every 30 s; while they aren't, each such system has a `noCodec` problem); null without one. Not sent to listen-only connections. */
   tetraCodec?: { folder: string; found: boolean; problem: string | null } | null;
   probes: ProbeRow[];

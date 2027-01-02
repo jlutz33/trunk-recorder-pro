@@ -133,7 +133,7 @@ export function App() {
   // The lights: recomputed with what they depend on, a few times a second at most.
   const health = useSelect((x) => pageHealth(x), (a, b) => Object.keys(a).every((k) => a[k].level === b[k].level && a[k].why === b[k].why));
   // Only re-renders when a release actually shows up (or goes away, or is downloaded), not every `host` tick.
-  const update = useSelect((x) => x.host?.platform.update ?? null, (a, b) => a?.version === b?.version && a?.downloaded === b?.downloaded && a?.notDownloaded === b?.notDownloaded);
+  const update = useSelect((x) => x.host?.platform.update ?? null, (a, b) => a?.version === b?.version && a?.download?.state === b?.download?.state);
   const docker = useSelect((x) => x.host?.platform.container === "docker");
   const [updating, setUpdating] = useState(false);
   const running = isRecording(s.phase);

@@ -571,7 +571,7 @@ pub(crate) fn ctx_with(mut cfg: Config, dir: &Path, db: impl FnOnce(crate::runti
         advertiser: Default::default(),
         radios_asked: Default::default(),
         tetra_codec: trunk_app::tetra_codec::TetraCodec::beside(&dir.join("config.json")),
-        updates: crate::updates::Updates::with(None),
+        updates: crate::updates::Updates::with(None, dir.join("updates")),
     });
     ctx
 }

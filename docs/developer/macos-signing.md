@@ -6,6 +6,10 @@ Security. The steps are in `.github/workflows/build.yml` ("Signing identity")
 and `packaging/package.sh` (`macos`); all they need is six repository secrets.
 Without them the app is signed ad hoc, as it is for pull requests from forks.
 
+The app holds a second one, the update helper (`Contents/Helpers/Trunk Recorder Pro Updater.app`,
+`org.trunkrecorder.pro.updater`). `package.sh` signs it first and the app around it, with the same
+certificate, and the one notarization of the DMG covers both.
+
 | Secret | What it is |
 |---|---|
 | `MACOS_CERT_P12` | The certificate and its private key, exported as a `.p12`, base64 |

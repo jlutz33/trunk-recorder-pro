@@ -39,7 +39,7 @@ then **Run anyway**.
 ## Updating
 
 Quit the recorder, then unzip the new version over the folder you have. Your settings and recordings aren't touched.
-[The updater](updater.md) can download new versions for you.
+Started with `trunk-pro-launcher.exe`, the recorder [downloads new versions for you](updater.md), and says when one is ready.
 
 ## Running it
 
@@ -49,7 +49,7 @@ The icon is grey when it isn't recording, with a red dot when something is wrong
 
 - **Click** it to open the interface.
 - **Right-click** it for how the recording is, **Start Recording** or **Stop Recording**, and **Quit**, and for
-  a new version's download once [the updater](updater.md) has it.
+  a new version's download once [it's there](updater.md).
 
 Closing the browser tab doesn't stop recording. Opening the launcher while the recorder is
 already running opens the running one in your browser.

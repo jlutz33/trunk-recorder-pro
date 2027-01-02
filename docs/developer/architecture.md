@@ -2589,7 +2589,7 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Announcing it on the local network (mDNS / Bonjour, `_trunk-pro._tcp`) | `trunk-pro/src/advertise.rs`, on the one daemon in `trunk-pro/src/mdns.rs` |
 | The Mac app's menu bar and Dock icon (`server.macIcon`), its menu, and quitting from them | `trunk-pro/src/desktop/`: AppKit has the main thread there, the server its own |
 | Windows' icon by the clock (`--tray`), its menu, and signing out | `trunk-pro/src/desktop/windows.rs`; started without a console window by `trunk-pro-launcher`; `packaging/windows/smoke.ps1` runs both |
-| A newer release, and the folder shared with [the updater](../install/updater.md) (a program of its own, in its own repository) | `trunk-pro/src/updates.rs`; its page, `web/src/UpdatePanel.tsx`; its notification, `trunk-pro/src/desktop/` |
+| A newer release, and its download by [the update helper](../install/updater.md) (a program of its own, which the recorder starts for one file) | `trunk-pro/src/updates.rs`; the helper, `crates/trunk-pro-updater` (the Mac's app of it made by `packaging/package.sh`; on Windows `trunk-pro-launcher`); its page, `web/src/UpdatePanel.tsx`; its notification, `trunk-pro/src/desktop/` |
 | SoapyRemote servers found on the local network (`_soapy._tcp`) | `trunk-pro/src/radio/soapyremote.rs` |
 | What's kept between runs, by kind, and when it's written; the call store | `trunk-app/src/saving.rs` (`Kind`), `trunk-pro/src/kept.rs`, `db/`, `statstore.rs` |
 | Data folder | `trunk-pro/src/paths.rs` |

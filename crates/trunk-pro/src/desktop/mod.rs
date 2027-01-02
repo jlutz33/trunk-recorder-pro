@@ -1,7 +1,7 @@
 //! The recorder's place on the screen, besides its pages: on a Mac the app's icon in the menu bar, in the
 //! Dock, both or neither (`server.macIcon`); on Windows an icon by the clock (`--tray`, as
 //! `trunk-pro-launcher.exe` starts it, with no console window). Each has the same menu: how the recording
-//! is, Open, Start / Stop, Quit. A newer release that the updater downloaded ([`crate::updates`]) is announced
+//! is, Open, Start / Stop, Quit. A newer release that the update helper downloaded ([`crate::updates`]) is announced
 //! from there, as the system's notification, and is a line of the menu.
 //!
 //! Everything of it is in this folder; the rest of the recorder calls [`in_app`], [`tray`], [`run`],

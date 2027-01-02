@@ -3,7 +3,7 @@
 #   packaging/windows/smoke.ps1 <folder with trunk-pro.exe and trunk-pro-launcher.exe> [-Shot menu.png]
 #
 # The launcher gives an icon by the clock and no console window, and signing out ends the recorder in good
-# order; trunk-pro.exe run directly has its log on the console. -Shot: a picture of the screen, its menu open.
+# order; trunk-pro.exe run directly has its log on the console; the launcher asked to fetch an update does only that. -Shot: a picture of the screen, its menu open.
 param([Parameter(Mandatory)][string]$Dir, [string]$Shot)
 $ErrorActionPreference = 'Stop'
 
@@ -69,6 +69,14 @@ try {
   $log = Get-Content "$work\log.txt" -Raw
   Write-Host $log
   Check 'its log is on the console, to the end' ($log -match 'Cleaning up & Exiting')
+
+  # The launcher is the update helper too (crates/trunk-pro-updater): asked to fetch, it starts no recorder, and says
+  # why a file didn't come. (One it refuses, not being over HTTPS: nothing is asked of the network.)
+  $helper = Start-Process "$Dir\trunk-pro-launcher.exe" "fetch-update http://127.0.0.1:9/none.zip 00 `"$work\none.zip`"" -PassThru -Wait -RedirectStandardError "$work\helper.txt"
+  $why = Get-Content "$work\helper.txt" -Raw
+  Write-Host $why
+  Check 'the launcher, asked to fetch, ends saying why it could not' ($helper.ExitCode -eq 1 -and $why -match "none.zip couldn't be downloaded")
+  Check 'and leaves nothing' (-not (Test-Path "$work\none.zip") -and (Answers 18099) -eq $null)
 } catch {
   Get-Content "$work\log.txt" -ErrorAction SilentlyContinue | Write-Host
   throw

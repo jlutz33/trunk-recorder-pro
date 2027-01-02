@@ -292,7 +292,7 @@ export function PlatformPage() {
           </TableWrap>
         )}
         {v["net/dns"] !== undefined && <Figs inline items={[{ k: "Name lookup", v: num(v["net/dns"], 0), u: "ms" }]} />}
-        {s.config?.monitor && mayEdit() && <NetworkSettings m={s.config.monitor} />}
+        {s.config?.monitor && mayEdit() && <NetworkSettings m={s.config.monitor} helper={!!p.updateHelper} />}
       </Card>
       <ClockCard c={p.clock} offsets={hist?.["clock/offsetMs"] ?? null} osMissing={missing("clockSynced")} checksOff={!checks} />
       {/* (Side by side, stacked when the window is narrow.) */}
@@ -339,8 +339,8 @@ export function PlatformPage() {
 /** A host the checks can connect to: `name:port`, `1.2.3.4:port` or `[v6]:port`. */
 const HOST_PORT = /^(\[[0-9a-fA-F:.]+\]|[^\s:/[\]]+):\d{1,5}$/;
 
-/** What the recorder itself sends: hosts to check, how often, the time server, and the daily look for a newer release. Each applies at once. */
-function NetworkSettings({ m }: { m: MonitorSettings }) {
+/** What the recorder itself sends: hosts to check, how often, the time server, and the daily look for a newer release (with its download, where the install has the `helper` for it). Each applies at once. */
+function NetworkSettings({ m, helper }: { m: MonitorSettings; helper: boolean }) {
   const bad = m.checkHosts.filter((h) => !HOST_PORT.test(h));
   const set = (f: (x: MonitorSettings) => void) => updateConfig((c) => void (c.monitor && f(c.monitor)));
   return (
@@ -381,6 +381,15 @@ function NetworkSettings({ m }: { m: MonitorSettings }) {
         checked={m.checkUpdates}
         onChange={(v) => set((x) => void (x.checkUpdates = v))}
       />
+      {helper && m.checkUpdates && (
+        <Toggle
+          label="Download updates"
+          hint="Nothing is installed"
+          info="The update helper that came with the app downloads a newer release to this computer, ready to install. Off: it never runs, and the newer version has a link to its download."
+          checked={m.downloadUpdates}
+          onChange={(v) => set((x) => void (x.downloadUpdates = v))}
+        />
+      )}
     </div>
   );
 }

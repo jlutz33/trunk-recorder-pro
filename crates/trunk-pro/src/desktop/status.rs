@@ -68,7 +68,7 @@ impl Now {
             (p.phase, p.error.clone())
         };
         let levels: Vec<Level> = ctx.problems.lock().unwrap().all().iter().map(|p| p.level).filter(|&l| l >= Level::Warning).collect();
-        Now { name, port: ctx.interfaces.builtin_port(), others, phase, calls: ctx.calls_now.load(Ordering::Relaxed), problems: levels.len(), worst: levels.into_iter().max(), error: error.filter(|_| phase == Phase::Idle), downloaded: ctx.updates.download().map(|d| d.version) }
+        Now { name, port: ctx.interfaces.builtin_port(), others, phase, calls: ctx.calls_now.load(Ordering::Relaxed), problems: levels.len(), worst: levels.into_iter().max(), error: error.filter(|_| phase == Phase::Idle), downloaded: ctx.updates.download_ready().map(|d| d.version) }
     }
 
     /// Under the mark: which recorder it is, while there are others to tell it from. Brief, the menu bar
@@ -198,7 +198,7 @@ impl Recorder {
 
     /// The notification or the menu's line was clicked: the download in its folder. (Gone since, installed say: the dashboard.)
     pub fn show_download(&self) {
-        match self.ctx.upgrade().and_then(|c| c.updates.download()).filter(|d| d.path.is_file()) {
+        match self.ctx.upgrade().and_then(|c| c.updates.download_ready()).filter(|d| d.path.is_file()) {
             Some(d) => super::reveal(&d.path),
             None => self.open(),
         }

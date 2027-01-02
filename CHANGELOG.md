@@ -29,9 +29,11 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   the channel's own number.
 
 - **A new version's download is one click away, or already there.** **v… available** now has the file for the recorder's computer, not
-  only the page with all of them. On a Mac and Windows, the new [Trunk Recorder Pro Updater](https://github.com/jlutz33/trunk-pro-updater) can
-  download it in the background. The recorder then shows where the file is, a notification on its computer, and a line in
-  its icon's menu (the Mac's menu bar or Dock, Windows' icon by the clock). Nothing is installed by itself. See [The updater](docs/install/updater.md).
+  only the page with all of them. On a Mac and Windows the app downloads it for you: a small **update helper** comes with it (an app
+  inside the Mac app; on Windows, `trunk-pro-launcher.exe`), which the recorder starts to download and check the new version.
+  The recorder then shows where the file is, a notification on its computer, and a line in its icon's menu (the Mac's menu bar
+  or Dock, Windows' icon by the clock). Nothing is installed by itself. **Download updates** on the Platform page's Network
+  card turns it off (`monitor.downloadUpdates`); the helper then never runs. See [Updates, downloaded for you](docs/install/updater.md).
 
 ### Fixed
 

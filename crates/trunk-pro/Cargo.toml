@@ -52,6 +52,8 @@ symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "w
 # HTTPS (tls.rs): over the rustls (and ring) ureq has, pure Rust, no OpenSSL.
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 sha2 = "0.11"
+# The update helper, as the recorder asks it (updates.rs).
+trunk-pro-updater.workspace = true
 # Signing browsers' sessions (access.rs): the version trunk-app has.
 hmac = "0.13"
 # Passkeys (access/passkey.rs): WebAuthn's checks, over RustCrypto (no OpenSSL, no C).

@@ -199,9 +199,11 @@ jobs:
       - name: Build (macOS universal)
         if: matrix.kind == 'macos'
         run: |
-          cargo build --locked --profile dist -p trunk-pro --target aarch64-apple-darwin
-          cargo build --locked --profile dist -p trunk-pro --target x86_64-apple-darwin
-          lipo -create -output trunk-pro target/aarch64-apple-darwin/dist/trunk-pro target/x86_64-apple-darwin/dist/trunk-pro
+          cargo build --locked --profile dist -p trunk-pro -p trunk-pro-updater --target aarch64-apple-darwin
+          cargo build --locked --profile dist -p trunk-pro -p trunk-pro-updater --target x86_64-apple-darwin
+          for bin in trunk-pro trunk-pro-updater; do
+            lipo -create -output "$bin" "target/aarch64-apple-darwin/dist/$bin" "target/x86_64-apple-darwin/dist/$bin"
+          done
           echo "BIN=trunk-pro" >> "$GITHUB_ENV"
 
       - name: Signing identity (when the secrets are set)

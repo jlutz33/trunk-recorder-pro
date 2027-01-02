@@ -119,6 +119,7 @@ MonitorSettings.checkEveryS number
 MonitorSettings.checkHosts array
 MonitorSettings.checkUpdates boolean
 MonitorSettings.clockWarnMs number
+MonitorSettings.downloadUpdates boolean
 MonitorSettings.networkChecks boolean
 MonitorSettings.timeServer string
 Origin.at number

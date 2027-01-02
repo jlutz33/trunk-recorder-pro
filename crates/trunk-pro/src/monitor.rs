@@ -115,8 +115,12 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
             spotlight_for = Some((dirs.clone(), Instant::now()));
             crate::spotlight::start(capture.into(), dirs, spotlight.clone());
         }
-        let check = ctx.config.lock().unwrap().monitor.check_updates;
-        p["update"] = ctx.updates.tick(check);
+        let (check, download) = {
+            let c = ctx.config.lock().unwrap();
+            (c.monitor.check_updates, c.monitor.download_updates)
+        };
+        p["update"] = ctx.updates.tick(check, download);
+        p["updateHelper"] = ctx.updates.helps().into();
         // TETRA's speech codec: whether its tables are where the recorder looks (each active TETRA
         // system's problem while they aren't; Setup says where). (Looking again is what puts tables
         // that appear in the recording's hands.)

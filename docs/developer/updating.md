@@ -42,8 +42,10 @@ or `transmission`, what `normalizeAudio` brings to one loudness by itself. An ap
 
 ### Interfaces and apps
 
-**A newer release says its download**: `host.platform.update` has `file`, the recorder's computer's, and `downloaded` or `notDownloaded` from
-[the updater](../install/updater.md) ([API](../api/README.md)). Nothing to change. All three can be absent.
+**A newer release says its download**: `host.platform.update` has `file`, the recorder's computer's, and `download`, how the
+[update helper](../install/updater.md) is getting on with it: `{ state: "downloading" }`, `{ state: "ready", path }` or
+`{ state: "failed", why }` ([API](../api/README.md)). `platform.updateHelper` says whether the install has the helper, and
+`monitor.downloadUpdates` is its switch. Nothing to change. All of them can be absent.
 
 ## Recorder 0.9.0 (SDK 0.28.0)
 

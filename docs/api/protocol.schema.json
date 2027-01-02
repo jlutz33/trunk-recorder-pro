@@ -6638,6 +6638,10 @@
         "checkUpdates": {
           "type": "boolean",
           "description": "Ask GitHub once a day for the app's latest release: the dashboard says when there's a newer one (default true). Applies at once."
+        },
+        "downloadUpdates": {
+          "type": "boolean",
+          "description": "Have the update helper download a newer release's file for the recorder's computer, where the app came with one (`platform.updateHelper`: the Mac app, Windows' launcher); it's started for that alone, and nothing is installed (default true). Applies at once."
         }
       },
       "required": [
@@ -6646,9 +6650,49 @@
         "networkChecks",
         "timeServer",
         "clockWarnMs",
-        "checkUpdates"
+        "checkUpdates",
+        "downloadUpdates"
       ],
       "additionalProperties": false
+    },
+    "NewerRelease": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "description": "Its page on GitHub."
+        },
+        "file": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "url": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "url"
+          ],
+          "additionalProperties": false,
+          "description": "Its file for the recorder's computer, when it has one."
+        },
+        "download": {
+          "$ref": "#/definitions/UpdateDownload",
+          "description": "That file's download there, by the update helper: absent when there's to be none (no helper, `monitor.downloadUpdates` off, a release without checksums). Not sent to listen-only connections."
+        }
+      },
+      "required": [
+        "version",
+        "url"
+      ],
+      "additionalProperties": false,
+      "description": "A newer release of the app."
     },
     "NormalizeBy": {
       "type": "string",
@@ -6998,26 +7042,17 @@
         "update": {
           "anyOf": [
             {
-              "type": "object",
-              "properties": {
-                "version": {
-                  "type": "string"
-                },
-                "url": {
-                  "type": "string"
-                }
-              },
-              "required": [
-                "version",
-                "url"
-              ],
-              "additionalProperties": false
+              "$ref": "#/definitions/NewerRelease"
             },
             {
               "type": "null"
             }
           ],
           "description": "A newer release on GitHub than the one running (checked once a day); null when up to date, not checked yet, or `monitor.checkUpdates` is off."
+        },
+        "updateHelper": {
+          "type": "boolean",
+          "description": "This install came with the update helper, which downloads a newer release's file (the Mac app; Windows with `trunk-pro-launcher.exe` beside the recorder)."
         },
         "tetraCodec": {
           "anyOf": [
@@ -15571,6 +15606,58 @@
       ],
       "additionalProperties": false,
       "description": "A radio as heard (radioQuery units / unit)."
+    },
+    "UpdateDownload": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "downloading"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "ready"
+            },
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "const": "failed"
+            },
+            "why": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "why"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "How a newer release's download to the recorder's computer is going: under way, there (`path`), or not made (`why`, for the user; tried again every hour)."
     },
     "VocoderName": {
       "type": "string",

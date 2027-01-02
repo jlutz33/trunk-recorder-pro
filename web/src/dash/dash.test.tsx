@@ -837,7 +837,14 @@ test("Platform: the daily look for a newer release is on by default, switched on
   setView("platform");
   host({ os: synced });
   assert.equal(snapshot().config!.monitor!.checkUpdates, true);
-  assert.match(text(renderToString(<PlatformPage />)), /Check for updates.*GitHub, once a day/);
+  const page = text(renderToString(<PlatformPage />));
+  assert.match(page, /Check for updates.*GitHub, once a day/);
+  assert.doesNotMatch(page, /Download updates/, "an install without the update helper has nothing to switch");
+  // The Mac app and Windows' launcher come with it: its downloads are on, and can be switched off.
+  const h = snapshot().host!;
+  transport.onMessage({ type: "host", t: h.t, values: {}, platform: { ...h.platform, updateHelper: true }, problems: [] });
+  assert.equal(snapshot().config!.monitor!.downloadUpdates, true);
+  assert.match(text(renderToString(<PlatformPage />)), /Download updates.*Nothing is installed/);
 });
 
 test("Platform: the connections are the hosts checked and the plugins' services; none checked by default (#148)", () => {

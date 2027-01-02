@@ -1,37 +1,52 @@
-# The updater (Mac and Windows)
+# Updates, downloaded for you (Mac and Windows)
 
-Trunk Recorder Pro says when there's a newer version (**v… available**, beside the version in the sidebar), and links to its
-download for the recorder's computer. On a Mac and Windows, the
-[Trunk Recorder Pro Updater](https://github.com/jlutz33/trunk-pro-updater) can download it for you: a small program of its own that runs in the
-background, without a window or an icon. **It installs nothing.**
+Trunk Recorder Pro says when there's a newer version: **v… available**, beside the version in the sidebar. Click it for the
+release notes and the download for the recorder's computer.
 
-## Set it up
+On a Mac and Windows it goes one step further and downloads the new version for you, so it's ready when you are.
+**Nothing is installed by itself.** You install it as you did the first time, when it suits you.
 
-Download it from [its releases page](https://github.com/jlutz33/trunk-pro-updater/releases), open it, and choose to turn it on. Its
-[README](https://github.com/jlutz33/trunk-pro-updater#readme) has the steps, and how to turn it off. There is none for Linux, a Raspberry Pi or Docker.
-
-It works with the recorder of the same user account, whichever config that has, and only while **Check for updates** is on (on the
-[Platform page](../guides/dashboard.md)).
-
-## When a new version is out
+## What happens when a new version is out
 
 1. The recorder finds it, within a day.
-2. The updater downloads it and checks it against the release's checksums.
-3. A notification on the recorder's computer says it's ready to install. Click it to show the download. On Windows it comes from the icon by the
-   clock, so only when the recorder was started with `trunk-pro-launcher.exe`. On a Mac it comes from the app, and macOS asks once
-   whether the app may send notifications.
-4. The menu of the recorder's icon (the Mac's menu bar or Dock, Windows' icon by the clock) has **Show the Download of** that version, which
-   shows the file too, for as long as it's there.
+2. The **update helper** downloads it and checks it against the release's checksums. The helper is a small program that comes with
+   the app. The recorder starts it for this one job, and it ends when the download does.
+3. A notification on the recorder's computer says the new version is ready to install. Click it to show the file.
+   - **Mac:** it comes from the app. macOS asks once whether the app may send notifications.
+   - **Windows:** it comes from the icon by the clock, so only when the recorder was started with `trunk-pro-launcher.exe`.
+4. The menu of the recorder's icon (the Mac's menu bar or Dock, Windows' icon by the clock) has **Show the Download of** that
+   version, for as long as the file is there.
 5. **v… available** says where the file is. If it couldn't be downloaded, it says why, and has the link to download it yourself.
+   It's tried again every hour.
 
-Then install it as you did the first time: quit Trunk Recorder Pro, and
+Then quit Trunk Recorder Pro, and:
 
 - **Mac:** open the disk image, drag **Trunk Recorder Pro** to **Applications**, and choose **Replace**.
 - **Windows:** unzip it over the folder you have.
 
 Your settings and recordings stay. The download is removed once the new version runs, and only the newest is kept.
 
-## Where the downloads are
+## Turning it off
 
-In `updates`, beside the default settings: `~/Library/Application Support/trunk-pro/updates/` on a Mac, `%APPDATA%\trunk-pro\updates\` on
-Windows. The recorder writes to that folder only if the updater has made it.
+On the **Platform** page, on the Network card, switch **Download updates** off (`monitor.downloadUpdates` in the
+[config file](../configuration/server-and-log.md)). The helper then never runs: you still see **v… available**, with the link to
+the download. **Check for updates** off turns off both.
+
+## Where the helper and the downloads are
+
+| | The update helper | Downloads |
+|---|---|---|
+| Mac | `Trunk Recorder Pro Updater.app`, inside the app (`Contents/Helpers`) | `~/Library/Application Support/trunk-pro/updates/` |
+| Windows | `trunk-pro-launcher.exe`, which is also what starts the recorder | `%APPDATA%\trunk-pro\updates\` |
+
+The helper connects to `github.com`, and where GitHub sends downloads on to, over HTTPS. A firewall that asks names it:
+**Trunk Recorder Pro Updater** on a Mac, `trunk-pro-launcher.exe` on Windows.
+
+The downloaded file is marked as coming from the internet, as a browser would mark it, so the system checks who made it when
+you open it. The checksums come from the same release as the file: they show that the download is whole, not who made it.
+
+## Where there's no helper
+
+Linux, a Raspberry Pi, Docker, the Mac's command-line binary and a build from source have none: there are too many ways of
+installing those for one program to know. **v… available** links to the file for the recorder's computer, and for
+Docker has the command to run.

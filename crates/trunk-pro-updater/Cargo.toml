@@ -1,0 +1,19 @@
+[package]
+name = "trunk-pro-updater"
+description = "Downloads a newer release of Trunk Recorder Pro for the recorder, which starts it. Installs nothing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# (Every crate here is one the recorder has too.)
+[dependencies]
+# Over rustls, as the recorder's: no OpenSSL.
+ureq = "3.5"
+sha2 = "0.11"
+
+# What marks a file as downloaded (`marked`).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2.190"
