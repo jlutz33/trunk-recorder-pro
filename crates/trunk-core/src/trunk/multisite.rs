@@ -31,7 +31,7 @@ use std::collections::HashMap;
 
 use trunk_recorder_plugin::{CallCopy, CopyFate, NotSaved};
 
-use super::calls::{Call, CallId};
+use super::calls::{Call, Callee, CallId};
 use super::engine::Event;
 use super::recorded::Recorded;
 use super::tally::FrameCount;
@@ -47,17 +47,16 @@ const LEAD_HOLD_S: f64 = 0.5;
 /// another call's copies that may hold them ([`MultiSite::conclude`]).
 pub const SAVE_WAIT_S: f64 = 30.0;
 
-/// What live audio is one site at a time for: a system's talkgroup, or the radio called.
+/// What calls are copies of one by, and live audio is one site at a time for: a system's talkgroup, or the radio called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LiveKey {
     system: u16,
-    talkgroup: u32,
-    unit_to_unit: bool,
+    to: Callee,
 }
 
 impl LiveKey {
     pub fn of(c: &Call) -> LiveKey {
-        LiveKey { system: c.system, talkgroup: c.talkgroup, unit_to_unit: c.unit_to_unit }
+        LiveKey { system: c.system, to: c.callee() }
     }
 }
 
@@ -92,6 +91,11 @@ impl Span {
         (self.start_s - o.start_s).abs() <= TWIN_WINDOW_S
     }
 
+    /// From the first of `stretches` to the last; None: there are none.
+    fn over(stretches: &[Span]) -> Option<Span> {
+        stretches.first().zip(stretches.last()).map(|(a, b)| Span { start_s: a.start_s, end_s: b.end_s })
+    }
+
     /// Takes in all of `o` (give or take [`TWIN_WINDOW_S`] at either end).
     pub fn holds(self, o: Span) -> bool {
         self.holds_within(o, TWIN_WINDOW_S)
@@ -113,6 +117,8 @@ pub const AUDIO_SLACK_S: f64 = super::record::TRANSMISSION_GAP_S;
 pub struct SoFar {
     /// Its audio's span ([`SoFar::audio`]), else its call's.
     span: Span,
+    /// That of the voice another must have to hold it ([`Held::voice`]; one still going: its audio). None: none yet.
+    voice: Option<Span>,
     audio: bool,
     /// It may go on: its end is no bound yet.
     open: bool,
@@ -121,24 +127,28 @@ pub struct SoFar {
 impl SoFar {
     /// A copy ended, as it's weighed ([`Held::heard`]).
     pub fn ended(h: &Held) -> SoFar {
-        SoFar { span: h.heard(), audio: h.audio.is_some(), open: false }
+        SoFar { span: h.heard(), voice: Span::over(&h.voice), audio: h.audio.is_some(), open: false }
     }
 
     /// A copy still going: from its grant to its audio so far (none yet: its grant alone, as
     /// its audio may begin any time).
     pub fn going(c: &Call) -> SoFar {
         let audio = c.last_audio_s > 0.0;
-        SoFar { span: Span { start_s: c.start_s, end_s: if audio { c.last_audio_s.max(c.start_s) } else { c.start_s } }, audio, open: true }
+        let span = Span { start_s: c.start_s, end_s: if audio { c.last_audio_s.max(c.start_s) } else { c.start_s } };
+        SoFar { span, voice: audio.then_some(span), audio, open: true }
     }
 
     /// Could a copy heard over this come to hold one heard over `o` ([`Kept::holds`]), as far
     /// as both are heard yet? Begun by the time `o` was (give or take [`TWIN_WINDOW_S`]), and
-    /// `o` heard no later than this ended: give or take [`AUDIO_SLACK_S`] where both have
-    /// audio, [`TWIN_WINDOW_S`] else (as [`Kept::holds`] weighs them). One still going has no
+    /// `o`'s voice heard no later than this ended: give or take [`AUDIO_SLACK_S`] where both have
+    /// some, [`TWIN_WINDOW_S`] else (as [`Kept::holds`] weighs them). One still going has no
     /// end yet. The one answer to whether a copy waits for another ([`MultiSite::conclude`]).
     pub fn could_hold(self, o: SoFar) -> bool {
-        let slack = if self.audio && o.audio { AUDIO_SLACK_S } else { TWIN_WINDOW_S };
-        self.span.start_s <= o.span.start_s + TWIN_WINDOW_S && (self.open || o.span.end_s <= self.span.end_s + slack)
+        let (o, slack) = match o.voice {
+            Some(voice) if self.audio => (voice, AUDIO_SLACK_S),
+            _ => (o.span, TWIN_WINDOW_S),
+        };
+        self.span.start_s <= o.start_s + TWIN_WINDOW_S && (self.open || o.end_s <= self.span.end_s + slack)
     }
 }
 
@@ -164,8 +174,10 @@ impl Kept {
     }
 
     /// `h` is a duplicate of this: another site's copy of the same
-    /// talkgroup's same audio, every stretch of it heard while this was
-    /// hearing audio too ([`Held::stretches`], within [`AUDIO_SLACK_S`]),
+    /// talkgroup's same audio, every stretch of voice it decoded heard while
+    /// this was hearing audio too ([`Held::voice`], within [`AUDIO_SLACK_S`]:
+    /// not what it couldn't decode, such as a burst read as voice seconds after
+    /// the transmission, or its last part too weak to make out, #451),
     /// decoded no better (but for [`PREFERRED_SHARE`], as [`pick`] has it).
     /// A copy of what this missed (a transmission it didn't have, a part it
     /// lost to a fade) isn't. Whom each site's control channel named is no
@@ -173,18 +185,18 @@ impl Kept {
     /// hears poorly names the next talker's grant early (#231). Nor is how
     /// long it went on mentioning the channel afterwards, nor which call
     /// each was grouped in (saved copies of other calls are weighed too:
-    /// [`Recent`]). With no audio on one or the other: the same talkers (those
+    /// [`Recent`]). With no audio on this, or none decoded on `h`: the same talkers (those
     /// known on both, [`Held::talkers`]) granted within [`TWIN_WINDOW_S`].
     pub fn holds(&self, h: &Held) -> bool {
         let (a, b) = (&self.call, &h.call);
-        let same = if self.stretches.is_empty() || h.stretches.is_empty() {
+        let same = if self.stretches.is_empty() || h.voice.is_empty() {
             let theirs = h.talkers();
             self.heard.holds_within(h.heard(), TWIN_WINDOW_S) && (self.talkers.is_empty() || theirs.iter().all(|t| self.talkers.contains(t)))
         } else {
-            h.stretches.iter().all(|&s| self.stretches.iter().any(|k| k.holds_within(s, AUDIO_SLACK_S)))
+            h.voice.iter().all(|&s| self.stretches.iter().any(|k| k.holds_within(s, AUDIO_SLACK_S)))
         };
         a.site != b.site
-            && (a.system, a.talkgroup, a.unit_to_unit) == (b.system, b.talkgroup, b.unit_to_unit)
+            && LiveKey::of(a) == LiveKey::of(b)
             && same
             && self.clean_s >= h.clean_s() * PREFERRED_SHARE
     }
@@ -224,6 +236,8 @@ pub struct Held {
     pub(crate) audio: Option<Span>,
     /// When its audio was heard, each stretch ([`super::record::Transmissions::stretches`]).
     pub(crate) stretches: Vec<Span>,
+    /// The same of only the audio that is voice decoded as sent ([`super::frames::CallFrames::decoded_in`]).
+    pub(crate) voice: Vec<Span>,
     /// Its site is the one preferred for its call ([`MultiSite::conclude`]'s `prefers`).
     pub preferred: bool,
 }
@@ -231,9 +245,18 @@ pub struct Held {
 impl Held {
     /// Call `call`'s recording `rec`, made `on`: as it ended, before it's trimmed.
     pub fn new(call: Call, rec: Recorded, on: super::record::RecordedOn) -> Held {
-        let audio = rec.tx.heard().map(|(start_s, end_s)| Span { start_s, end_s });
-        let stretches = rec.tx.stretches().into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect();
-        Held { call, rec, on, audio, stretches, preferred: false }
+        let mut h = Held { call, rec, on, audio: None, stretches: Vec::new(), voice: Vec::new(), preferred: false };
+        h.weigh(|_| true);
+        h
+    }
+
+    /// When its audio was heard, the pieces (sample ranges) `keep` takes.
+    fn weigh(&mut self, keep: impl Fn(usize) -> bool) {
+        let spans = |v: Vec<(f64, f64)>| v.into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect::<Vec<_>>();
+        let Recorded { tx, frames, audio, .. } = &self.rec;
+        self.stretches = spans(tx.stretches_where(|at| keep(at.start)));
+        self.voice = spans(tx.stretches_where(|at| keep(at.start) && frames.decoded_in(&at, audio.len())));
+        self.audio = Span::over(&self.stretches);
     }
 
     /// [`Held::new`], trimmed to what the saved call will have (`min_tx_s`: its system's shortest transmission
@@ -261,14 +284,41 @@ impl Held {
         if len == 0 || named.iter().any(|s| s.audio_pos.is_none()) {
             return named.iter().map(|s| s.src).collect();
         }
-        let min = (super::record::TRANSMISSION_GAP_S * crate::mbe::SAMPLE_RATE as f64) as usize;
-        let at = |i: usize| named.get(i).and_then(|s| s.audio_pos).unwrap_or(len).min(len);
-        let mut out: Vec<u32> = (0..named.len()).filter(|&i| at(i + 1).saturating_sub(at(i)) >= min).map(|i| named[i].src).collect();
+        let much = self.much(named);
+        let mut out: Vec<u32> = much.iter().filter(|(_, n)| *n >= super::record::TRANSMISSION_GAP).map(|(s, _)| s.src).collect();
         if out.is_empty() {
             // (All too short to tell: the one with the most of it.)
-            out.extend((0..named.len()).max_by_key(|&i| at(i + 1).saturating_sub(at(i))).map(|i| named[i].src));
+            out.extend(much.iter().max_by_key(|(_, n)| *n).map(|(s, _)| s.src));
         }
         out
+    }
+
+    /// Of these of its sources, how much of its audio each has: from where it's placed in it to the next.
+    fn much<'a>(&self, named: Vec<&'a super::calls::CallSource>) -> Vec<(&'a super::calls::CallSource, usize)> {
+        let len = self.rec.audio.len();
+        let at = |i: usize| named.get(i).and_then(|s| s.audio_pos).unwrap_or(len).min(len);
+        named.iter().enumerate().map(|(i, s)| (*s, at(i + 1).saturating_sub(at(i)))).collect()
+    }
+
+    /// Where somebody else starts talking in its audio, once trimmed: its transmissions, and where the system named
+    /// another radio within one. (An analog repeater can hold its carrier from one talker to the next; on any system
+    /// one can key up as another unkeys.) Each has a transmission's worth of its audio, as [`Held::talkers`] do: one
+    /// named just after a transmission began is that one's, one named as it ends is the next one's.
+    pub fn talks(&self) -> Vec<usize> {
+        let least = super::record::TRANSMISSION_GAP;
+        let mut starts = self.rec.tx.starts();
+        let named = self.call.sources.iter().filter(|s| s.src != 0 && !s.by_signal && s.audio_pos.is_some()).collect();
+        let mut named = self.much(named);
+        named.retain(|(_, n)| *n >= least);
+        for w in named.windows(2).filter(|w| w[0].0.src != w[1].0.src) {
+            let at = w[1].0.audio_pos.unwrap_or(0);
+            let next = starts.partition_point(|&s| s <= at);
+            let (began, ends) = (next.checked_sub(1).map_or(0, |i| starts[i]), starts.get(next).copied().unwrap_or(self.rec.audio.len()));
+            if at - began >= least && ends.saturating_sub(at) >= least {
+                starts.insert(next, at);
+            }
+        }
+        starts
     }
 
     /// Leave out what the saved call won't have ([`Recorded::trim`]), and
@@ -277,9 +327,7 @@ impl Held {
     /// heard as a weak site's copy ends on the next transmission, #231).
     pub fn trim(&mut self, min_tx_s: f64) {
         if let Some(ranges) = self.rec.tx.kept(self.rec.audio.len(), min_tx_s, crate::mbe::SAMPLE_RATE) {
-            let kept: Vec<Span> = self.rec.tx.stretches_in(&ranges).into_iter().map(|(start_s, end_s)| Span { start_s, end_s }).collect();
-            self.audio = kept.first().zip(kept.last()).map(|(a, b)| Span { start_s: a.start_s, end_s: b.end_s });
-            self.stretches = kept;
+            self.weigh(|at| ranges.iter().any(|r| r.contains(&at)));
         }
         self.rec.trim(&mut self.call.sources, min_tx_s);
     }
@@ -384,7 +432,7 @@ impl Conversation {
     /// never chain one into the next.
     fn takes(&self, c: &Call) -> bool {
         self.members.iter().all(|m| m.call.site != c.site)
-            && self.members.iter().any(|m| m.open && m.call.system == c.system && m.call.talkgroup == c.talkgroup && m.call.unit_to_unit == c.unit_to_unit && Span::of(&m.call).starts_with(Span::of(c)))
+            && self.members.iter().any(|m| m.open && LiveKey::of(&m.call) == LiveKey::of(c) && Span::of(&m.call).starts_with(Span::of(c)))
     }
 
     /// The copy that speaks for the call: the first still going that's
@@ -632,7 +680,7 @@ pub fn pick(copies: &[Held]) -> Option<(usize, CopyFate)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::trunk::calls::CallSource;
+    use crate::trunk::calls::{CallManager, CallSource};
     use crate::mbe::{Kind, FRAME_SAMPLES, SAMPLE_RATE};
     use crate::trunk::frames::{Codec, VoiceFrame};
     use crate::trunk::inband::InBandSpec;
@@ -752,6 +800,41 @@ mod tests {
         h
     }
 
+    /// Audio a copy couldn't decode is nothing the saved one missed (#451): a lone Phase 2 burst (2 or 4 frames)
+    /// read as voice seconds after the transmission, or a long stretch too weak to make out. Voice it did decode is,
+    /// however little. The saved copy's own junk takes nothing from what it holds.
+    #[test]
+    fn what_a_copy_couldnt_decode_doesnt_make_it_its_own() {
+        // A copy's pieces of audio: when, and how many of its frames were decoded, of how many.
+        let copy = |id, site, pieces: &[(f64, usize, usize)]| {
+            let mut rec = Recorded::new(InBandSpec::default());
+            for &(t, good, frames) in pieces {
+                for k in 0..frames {
+                    let kind = if k < good { Kind::Voice } else { Kind::Repeat };
+                    let f = VoiceFrame { codec: Codec::Ambe, bits: vec![0; 49], e0: 0, errs: 0, erased: false, kind, tone: None, lost: None, air: None };
+                    rec.push(&[0.1; FRAME_SAMPLES], &[f], t);
+                }
+            }
+            let start_s = pieces[0].0;
+            Held::new(Call { talkgroup: 2030, start_s, ..call(id, site, start_s) }, rec, Default::default())
+        };
+        let voice = [(0.0, 4, 4), (0.4, 4, 4), (0.8, 4, 4), (1.2, 4, 4)];
+        let and = |more: &[(f64, usize, usize)]| [&voice[..], more].concat();
+        let saved = copy(1, 0, &voice);
+        for junk in [&[(3.3, 0, 2)][..], &[(3.3, 0, 4)], &[(2.0, 0, 25), (2.4, 0, 24)]] {
+            let h = copy(2, 1, &and(junk));
+            assert!(Kept::of(&saved).holds(&h), "{junk:?}");
+            assert!(SoFar::ended(&saved).could_hold(SoFar::ended(&h)), "so it's waited for");
+            assert!(Kept::of(&h).holds(&saved), "nor is it in the way when it's the one saved");
+        }
+        let more = copy(3, 1, &and(&[(3.3, 1, 4)]));
+        assert!(!Kept::of(&saved).holds(&more), "a word the saved one missed");
+        assert!(!SoFar::ended(&saved).could_hold(SoFar::ended(&more)));
+        // None of it decoded: as with no audio, by when it was heard.
+        assert!(Kept::of(&saved).holds(&copy(4, 1, &[(0.1, 0, 4), (1.3, 0, 4)])));
+        assert!(!Kept::of(&saved).holds(&copy(5, 1, &[(9.0, 0, 4)])));
+    }
+
     /// A copy is weighed by the audio it's saved with: a scrap too short to
     /// keep doesn't make it a copy of something the saved one missed.
     #[test]
@@ -838,6 +921,7 @@ mod tests {
             let mut h = held(1, 0, if audio { 10 } else { 0 }, 0, 0);
             h.call = Call { start_s, last_update_s: end_s, ..h.call };
             h.audio = audio.then_some(Span { start_s, end_s });
+            h.voice = h.audio.into_iter().collect();
             SoFar::ended(&h)
         };
         let going = |start_s: f64, last_audio_s: f64| SoFar::going(&Call { start_s, last_audio_s, ..call(2, 1, start_s) });
@@ -1008,7 +1092,7 @@ mod tests {
     }
 
     fn key(system: u16, talkgroup: u32) -> LiveKey {
-        LiveKey { system, talkgroup, unit_to_unit: false }
+        LiveKey { system, to: Callee::Group(talkgroup) }
     }
 
     #[test]
@@ -1022,7 +1106,7 @@ mod tests {
         assert!(!m.audio_lead(tg, 0, 1.0));
         assert!(m.audio_lead(key(0, 102), 0, 1.0), "another talkgroup");
         assert!(m.audio_lead(key(1, 101), 0, 1.0), "another system");
-        assert!(m.audio_lead(LiveKey { unit_to_unit: true, ..tg }, 0, 1.0), "a call to a radio of that number");
+        assert!(m.audio_lead(LiveKey { to: Callee::Radio(tg.to.number()), ..tg }, 0, 1.0), "a call to a radio of that number");
     }
 
     /// Issue 151: one site keeps one long call while another ends its call and starts a new one.
@@ -1091,6 +1175,64 @@ mod tests {
         let before = burst.rec.audio.len();
         burst.trim(20.0 * frame_s);
         assert_eq!(burst.rec.audio.len(), before);
+    }
+
+    /// A transmission is divided where the system names another radio: a carrier held between talkers, or one keying
+    /// up as another unkeys.
+    #[test]
+    fn a_transmission_is_divided_by_its_talkers() {
+        let talks = |starts: &[usize], sources: &[(u32, usize)]| {
+            let mut h = held(1, 0, 0, 0, 0);
+            h.rec.audio = vec![0.1; 80_000];
+            h.call.sources = sources.iter().map(|&(src, at)| CallSource { src, audio_pos: Some(at), ..Default::default() }).collect();
+            for (i, &at) in starts.iter().enumerate() {
+                h.rec.tx.note(at, i as f64 * 10.0, false);
+            }
+            h.talks()
+        };
+        assert_eq!(talks(&[0], &[(7, 0), (9, 40_000)]), [0, 40_000]);
+        assert_eq!(talks(&[], &[(7, 0), (9, 40_000)]), [40_000], "none noted");
+        assert_eq!(talks(&[0, 20_000, 60_000], &[(7, 0), (9, 40_000)]), [0, 20_000, 40_000, 60_000]);
+        // Named just after a transmission began, or just before the next: that one's.
+        assert_eq!(talks(&[0, 40_000], &[(7, 2000), (9, 43_000)]), [0, 40_000]);
+        assert_eq!(talks(&[0, 40_000], &[(7, 0), (9, 37_600)]), [0, 40_000]);
+        // As the audio ends: its own would be in the next call.
+        assert_eq!(talks(&[0], &[(7, 0), (9, 77_600)]), [0]);
+        // The same radio again, whoever keyed up for a moment or wasn't told of between.
+        assert_eq!(talks(&[0], &[(7, 0), (9, 40_000), (7, 41_000)]), [0]);
+        assert_eq!(talks(&[0], &[(7, 0), (0, 20_000), (7, 40_000)]), [0]);
+        assert_eq!(talks(&[0], &[(7, 24_000)]), [0], "the first named: who else it was isn't known");
+    }
+
+    /// An ID in the audio divides nothing (it can come as its radio unkeys), nor is its radio another talker when
+    /// it's the same one's other number; but one the system named is that, whatever its audio said after.
+    #[test]
+    fn an_id_in_the_audio_doesnt_divide_a_transmission() {
+        use crate::dsp::inband::units::{Kind, UnitId};
+        enum By {
+            System(u32),
+            Mdc(u32),
+        }
+        let talks = |named: &[(f64, By)]| {
+            let mut h = held(1, 0, 0, 0, 0);
+            h.call.sources.clear();
+            for k in 0..100 {
+                let t = k as f64 * 0.1;
+                for (_, by) in named.iter().filter(|(at, _)| (at - t).abs() < 0.05) {
+                    _ = match *by {
+                        By::System(src) => CallManager::note_source(&mut h.call, Some(src), t, Default::default()),
+                        By::Mdc(unit) => CallManager::note_units(&mut h.call, &mut h.rec.tx, &[UnitId { kind: Kind::Mdc1200, unit, emergency: false }], t),
+                    };
+                }
+                h.rec.push(&[0.1; 800], &[], t);
+            }
+            h.trim(0.0);
+            h.talks()
+        };
+        use By::*;
+        assert_eq!(talks(&[(0.0, Mdc(7)), (4.9, Mdc(9))]), [0]);
+        assert_eq!(talks(&[(0.0, System(70_123)), (1.0, Mdc(123)), (3.0, System(70_123))]), [0]);
+        assert_eq!(talks(&[(0.0, System(7)), (5.0, System(9)), (5.2, Mdc(9))]), [0, 40_000]);
     }
 
     #[test]

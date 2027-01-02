@@ -25,10 +25,11 @@ pub mod taps;
 pub mod tdma;
 pub mod tracker;
 pub mod units;
+pub mod vocoder;
 pub mod voice;
 pub mod wall;
 
-pub use calls::{Call, CallConfig, CallEnd, CallId, CallLoss, CallSource, Flags, NotRecorded, NotSaved, Policy, Voice};
+pub use calls::{Call, CallConfig, Callee, CallEnd, CallId, CallLoss, CallSource, Flags, NotRecorded, NotSaved, Policy, Voice};
 pub use engine::{SiteId, SourceId, SystemId};
 pub use control::{Protocol, ProtocolStatus};
 pub use conventional::{check_channels, heard_code, Access, ConvChannel, ConvConfig, ConvMode};

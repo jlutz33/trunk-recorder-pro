@@ -838,7 +838,51 @@ impl Default for CallRecord {
     }
 }
 
+/// Who a call is to: a group or, for a private call (or a telephone call), one radio. A system's groups and
+/// its radios are numbered apart, so a `talkgroup` alone says which it is only with its `unit_to_unit`: compare
+/// and look up calls by this ([`CallRecord::callee`], [`CallInfo::callee`]), not by the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Callee {
+    Group(u32),
+    Radio(u32),
+}
+
+impl Callee {
+    /// Of a call whose `talkgroup` is a group or (`unit_to_unit`) the radio called.
+    pub fn of(talkgroup: u32, unit_to_unit: bool) -> Callee {
+        if unit_to_unit { Callee::Radio(talkgroup) } else { Callee::Group(talkgroup) }
+    }
+
+    /// Its number, whichever it is.
+    pub fn number(self) -> u32 {
+        let (Callee::Group(n) | Callee::Radio(n)) = self;
+        n
+    }
+
+    /// The talkgroup; none of a private call.
+    pub fn group(self) -> Option<u32> {
+        if let Callee::Group(tg) = self { Some(tg) } else { None }
+    }
+
+    /// The radio called; none of a group's call.
+    pub fn radio(self) -> Option<u32> {
+        if let Callee::Radio(unit) = self { Some(unit) } else { None }
+    }
+}
+
+impl CallInfo {
+    /// Who it is to.
+    pub fn callee(&self) -> Callee {
+        Callee::of(self.talkgroup, self.unit_to_unit)
+    }
+}
+
 impl CallRecord {
+    /// Who it is to.
+    pub fn callee(&self) -> Callee {
+        Callee::of(self.talkgroup, self.unit_to_unit)
+    }
+
     /// Its audio, ms: `call_length_ms`, else (a record without it) `call_length`.
     pub fn audio_ms(&self) -> i64 {
         Some(self.call_length_ms).filter(|&l| l > 0).unwrap_or((self.call_length * 1000.0).round() as i64)
@@ -1740,6 +1784,7 @@ pub struct CallsQuery {
     /// and radio numbers are a system's own: without one, each system's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
+    /// This group's calls: not a private call to a radio of the same number ([`Callee`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub talkgroup: Option<u32>,
     /// Calls this radio talked on.
@@ -2370,6 +2415,8 @@ mod tests {
         assert!(!c.unit_to_unit && unpatched.get("unit_to_unit").is_none());
         let private: CallRecord = serde_json::from_str(r#"{"talkgroup":5004,"unit_to_unit":true}"#).unwrap();
         assert!(private.unit_to_unit && private.to_json().contains("\"unit_to_unit\":true"));
+        assert_eq!((private.callee(), private.callee().group(), private.callee().radio()), (Callee::Radio(5004), None, Some(5004)));
+        assert_eq!(CallInfo { talkgroup: 5004, ..Default::default() }.callee(), Callee::Group(5004));
     }
 
     #[test]

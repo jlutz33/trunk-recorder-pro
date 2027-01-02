@@ -110,6 +110,13 @@ pub fn dibits_on(tx: &Tx) -> (Vec<u8>, Vec<bool>) {
     dibits_on_lc(tx, lc_bytes(tx.talkgroup, tx.source))
 }
 
+/// [`dibits`], its link control with these service options (0x40: encrypted).
+pub fn dibits_saying(tx: &Tx, options: u8) -> Vec<u8> {
+    let mut lc = lc_bytes(tx.talkgroup, tx.source);
+    lc[2] = options;
+    dibits_on_lc(tx, lc).0
+}
+
 fn dibits_on_lc(tx: &Tx, lc: [u8; 9]) -> (Vec<u8>, Vec<bool>) {
     let (vsync, dsync) = if tx.mobile { (SyncKind::MsVoice, SyncKind::MsData) } else { (SyncKind::BsVoice, SyncKind::BsData) };
     let emb_lc = embedded_lc_encode(&unpack(&lc).try_into().unwrap());
@@ -295,7 +302,7 @@ mod tests {
             let mut rx = C4fm::dmr(24_000.0);
             let mut syms = Vec::new();
             rx.push(&iq, &mut syms);
-            let mut voice = crate::dmr::DmrVoice::new(1);
+            let mut voice = crate::dmr::DmrVoice::new(1, crate::mbe::Sound::default());
             let mut out = Vec::new();
             voice.push(&syms, 0.0, 24_000.0, &mut out);
             let positions: Vec<_> = out.iter().filter_map(|o| match o.out {
@@ -437,7 +444,7 @@ mod tests {
         let mut rx = C4fm::dmr(24_000.0);
         let mut syms = Vec::new();
         rx.push(&iq, &mut syms);
-        let mut voice = crate::dmr::DmrVoice::new(1);
+        let mut voice = crate::dmr::DmrVoice::new(1, crate::mbe::Sound::default());
         voice.chan.variant = Some(crate::dmr::Variant::Xpt);
         let mut out = Vec::new();
         voice.push(&syms, 0.0, 24_000.0, &mut out);

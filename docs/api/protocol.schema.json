@@ -2414,6 +2414,10 @@
         "talkgroup": {
           "type": "number"
         },
+        "unitToUnit": {
+          "type": "boolean",
+          "description": "`talkgroup` is a radio, not a group: a private call to it. Absent: a group's."
+        },
         "alphaTag": {
           "type": "string",
           "description": "Its talkgroup's name (\"\": none)."
@@ -3501,6 +3505,10 @@
             },
             "talkgroup": {
               "type": "number"
+            },
+            "unitToUnit": {
+              "type": "boolean",
+              "description": "`talkgroup` is a radio, not a group: a private call to it. Absent: a group's."
             },
             "alphaTag": {
               "type": "string",
@@ -6368,11 +6376,16 @@
           "type": [
             "number",
             "null"
-          ]
+          ],
+          "description": "A talkgroup: not a private call to the radio of its number."
+        },
+        "unitToUnit": {
+          "type": "boolean",
+          "description": "`talkgroup` is a radio: the private calls to it, as a call says it."
         }
       },
       "additionalProperties": false,
-      "description": "One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups'. Neither: every call."
+      "description": "One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups', or the private calls to one of its radios. None: every call."
     },
     "LockableKeys": {
       "type": "object",
@@ -6636,6 +6649,14 @@
         "checkUpdates"
       ],
       "additionalProperties": false
+    },
+    "NormalizeBy": {
+      "type": "string",
+      "enum": [
+        "call",
+        "transmission"
+      ],
+      "description": "What is brought to one loudness by itself ( {@link  RecordingRules.normalizeBy } )."
     },
     "NotRecordedWhy": {
       "type": "string",
@@ -9946,6 +9967,10 @@
           "type": "boolean",
           "description": "Bring every call's speech to the same loudness."
         },
+        "normalizeBy": {
+          "$ref": "#/definitions/NormalizeBy",
+          "description": "What has a gain of its own then: \"call\" (the default: its talkers keep their levels against each other), or \"transmission\" (each transmission in it, and each page or other pattern of tones)."
+        },
         "digitalLevelDb": {
           "type": "number",
           "description": "Then raise or lower digital calls, dB (digitalLevels).",
@@ -10101,6 +10126,7 @@
         "minCallS",
         "minTransmissionS",
         "normalizeAudio",
+        "normalizeBy",
         "prerollS",
         "quietDb",
         "recordEncrypted",
@@ -10163,6 +10189,10 @@
         "normalizeAudio": {
           "type": "boolean",
           "description": "Bring every call's speech to the same loudness."
+        },
+        "normalizeBy": {
+          "$ref": "#/definitions/NormalizeBy",
+          "description": "What has a gain of its own then: \"call\" (the default: its talkers keep their levels against each other), or \"transmission\" (each transmission in it, and each page or other pattern of tones)."
         },
         "digitalLevelDb": {
           "type": "number",
@@ -11833,7 +11863,7 @@
         },
         "voiceChannels": {
           "type": "number",
-          "description": "Voice channels opened on it this run, and conventional calls begun on it."
+          "description": "Voice channels opened on it this run: a trunked call opens one unless its channel is open already (another slot's call), and each conventional call counts as one."
         },
         "unused": {
           "type": "boolean",
@@ -15894,7 +15924,8 @@
           "type": "string"
         },
         "talkgroup": {
-          "type": "number"
+          "type": "number",
+          "description": "(None: `unitActive` of a private call.)"
         },
         "unit": {
           "type": "number"

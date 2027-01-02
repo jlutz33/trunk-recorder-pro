@@ -14,7 +14,9 @@ use std::f64::consts::{E, PI};
 use std::sync::Arc;
 
 use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+use crate::dsp::simd;
 
 use crate::tables::{
     AMBE_DG, AMBE_HOCB5, AMBE_HOCB6, AMBE_HOCB7, AMBE_HOCB8, AMBE_LMPRBL, AMBE_LTABLE, AMBE_PRBA24, AMBE_PRBA58, AMBE_VUV, AMBE_W0TABLE, B2, BA, BO, HOBA,
@@ -250,7 +252,7 @@ impl UvSynth {
     const DENSITY: f64 = 0.85 / 4.0;
 
     fn new() -> Self {
-        UvSynth { fft: FftPlanner::new().plan_fft_inverse(Self::N), buf: vec![Complex::default(); Self::N], tail: [0.0; FRAME_SAMPLES] }
+        UvSynth { fft: simd::fft_inverse(Self::N), buf: vec![Complex::default(); Self::N], tail: [0.0; FRAME_SAMPLES] }
     }
 
     fn synth(&mut self, out: &mut [f32; FRAME_SAMPLES], cur: &Parms, rand: &mut Rng, o: &SynthOpts) {
@@ -983,11 +985,6 @@ impl Decoder {
             tone: None,
             invalid: 0,
         }
-    }
-
-    /// The voice as `sound` plays it, from the next frame on.
-    pub fn set_sound(&mut self, sound: Sound) {
-        (self.sound, self.synth) = (sound, None);
     }
 
     /// The frames from here on are played by `profile`.

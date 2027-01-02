@@ -87,8 +87,9 @@ double-clicked the app twice), the new one opens the browser on the running one 
 something else has the port, it stops with `Port 8080 is in use by another program. Start with
 --port <another port>.`
 
-**Started from Finder, Explorer or a desktop launcher**, a startup failure also shows a dialog
-(macOS) or a desktop notification (Linux, via `notify-send`), since there's no terminal to read.
+**Started from Finder or a desktop launcher**, a startup failure also shows a dialog (macOS) or a
+desktop notification (Linux, via `notify-send`), since there's no terminal to read. On Windows, one started
+with `--tray` (`trunk-pro-launcher.exe` does) shows a dialog.
 
 ### Stopping, and signals
 
@@ -736,6 +737,7 @@ systemctl --user restart trunk-pro    # or however the recorder runs
 | `TRUNK_PRO_BLADERF` | The libbladeRF library file to load, instead of searching |
 | `TRUNK_PRO_SOAPY` | The SoapySDR library file to load, instead of searching |
 | `TRUNK_PRO_SIMD` | `portable`: on an Intel/AMD CPU with AVX2, use the portable signal processing anyway (meant to give the same results; for comparing, and in case of trouble). The log says which is used at startup: `DSP code: AVX2 + FMA` or `DSP code: portable (…)` |
+| `TRUNK_PRO_FFT` | `plain`: FFTs run rustfft's plain code, not its code for this CPU (NEON, SSE4.1 or AVX). Each of those rounds its own way, so a weak signal can decode a bit differently from one kind of CPU to another; the plain code gives the same on all of them, and is much slower (a replay takes 60 to 180 % more instructions, the most on a wide radio). For comparing results between computers: [`tool corpus run`](developer/tools.md#tool-corpus) chooses it by itself. The startup line then ends `, plain FFTs` |
 | `TRP_CORPUS_CACHE` | Where [`tool corpus`](developer/tools.md#tool-corpus) keeps its files, when `--cache` isn't given |
 | `NO_COLOR` | When set (and `log.color` is empty), the log isn't coloured |
 | `XDG_CONFIG_HOME` | Linux: where the default config folder goes (`$XDG_CONFIG_HOME/trunk-pro`) |

@@ -10,7 +10,9 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use rustfft::num_complex::Complex;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+use crate::dsp::simd;
 
 use super::{envelope_phase, unvoiced_factor, Parms, Rng, ENHANCED, FRAME_SAMPLES, NL};
 
@@ -75,7 +77,7 @@ impl Standard {
     /// zero they'd peak together, once a pitch period, which buzzes.
     pub fn new(rand: &mut Rng) -> Self {
         let phase = std::array::from_fn(|_| 0.5 * white(rand));
-        Standard { fft: FftPlanner::new().plan_fft_forward(BINS), f: 0.0, l: 0, voiced: [false; NL], m: [0.0; NL], phase, noise: [0.0; Self::OVERLAP] }
+        Standard { fft: simd::fft_forward(BINS), f: 0.0, l: 0, voiced: [false; NL], m: [0.0; NL], phase, noise: [0.0; Self::OVERLAP] }
     }
 
     /// wS's rising side.
@@ -237,10 +239,9 @@ impl Radio {
     const LEAD: f64 = 16.0;
 
     pub fn new() -> Self {
-        let mut plan = FftPlanner::new();
         Radio {
-            forward: plan.plan_fft_forward(BINS),
-            inverse: plan.plan_fft_inverse(BINS),
+            forward: simd::fft_forward(BINS),
+            inverse: simd::fft_inverse(BINS),
             last: Model::new(0.02, 9),
             pulses: None,
             white: [0.0; N],

@@ -15,7 +15,8 @@ import { callFates, fateLabel } from "../rules.ts";
 import type { CipherSeen, LengthHistogram, Origin, OutOfBandRow, RadioResult, TgRow, TgSiteRow, UnitRow } from "../protocol.ts";
 import { playable, playNow } from "../listen.ts";
 import { hasMore, nextPages, NO_PAGES, withPages, type CallsFilter, type Cursors, type Pages } from "../callPages.ts";
-import { ActiveCalls, aliasOf, Log, OnAirChips, SitesShown, Unit, unitIdOf, usePickedSites, type PickedSites } from "./Calls.tsx";
+import { calleeOf } from "../callee.ts";
+import { ActiveCalls, aliasOf, CallTo, Log, OnAirChips, SitesShown, Unit, unitIdOf, usePickedSites, type PickedSites } from "./Calls.tsx";
 import { SitesCell } from "./Channels.tsx";
 import { Tones } from "./Tones.tsx";
 import { CallQuality } from "./CallQuality.tsx";
@@ -215,7 +216,7 @@ export function LostCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; sit
             {rows.slice(0, 20).map((d) => (
               <tr key={`${d.stage}-${d.callNum}`} title={d.detail}>
                 <td>
-                  <TgName r={{ tg: d.talkgroup, alphaTag: d.alphaTag }} />
+                  {d.unitToUnit ? <CallTo s={s} system={sys.name} to={calleeOf(d)} /> : <TgName r={{ tg: d.talkgroup, alphaTag: d.alphaTag }} />}
                   {d.site && d.site !== sys.name && <span className="muted small"> · {d.site}</span>}
                 </td>
                 <td title={d.stage === "notSaved" ? "Recorded, not kept" : "Never recorded"}>{fateLabel(d.stage, d.why)}</td>
@@ -765,6 +766,7 @@ export const callsPage = (filter: CallsFilter, cursors: Cursors) => nextPages({ 
 
 /** The Calls card as paged so far (null: the first page not in yet); `older` asks for the next. */
 export function CallsList({ sys, unit, page, older }: { sys: DashSystem; unit?: number; page: Pages | null; older: () => void }) {
+  const s = useSelect((x) => ({ config: x.config, units: x.units, unitNames: x.unitNames, mdcUnits: x.mdcUnits }));
   return (
     <Card title="Calls">
       {!page ? (
@@ -776,7 +778,9 @@ export function CallsList({ sys, unit, page, older }: { sys: DashSystem; unit?: 
           {page.entries.map((c) => (
             <li key={c.path}>
               <span className="muted small">{clockAt(c.record.start_time_ms / 1000, true)}</span>
-              {unit !== undefined ? (
+              {unit !== undefined && c.record.unit_to_unit ? (
+                <CallTo s={s} system={sys.name} to={calleeOf(c.record)} />
+              ) : unit !== undefined ? (
                 <button className="linkish" onClick={() => setView("radio", sys.name, "tg", c.record.talkgroup)}>
                   {c.record.talkgroup_tag || c.record.talkgroup}
                 </button>

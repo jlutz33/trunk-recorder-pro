@@ -27,6 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::newest::{Newest, Turn};
+use crate::runtime::Hub;
+
 /// Held while a radio opens, and while a driver searches for radios. The Airspy driver,
 /// librtlsdr and libhackrf find a radio by opening every one of theirs to read its
 /// serial and skip any they can't open (on macOS an open is exclusive), so a
@@ -395,6 +398,18 @@ pub fn candidates(unix_name: &str, mac_name: &str, win_names: &[&'static str]) -
 pub fn radios(search: bool, sources: &[Source], ask: bool) -> ToClient {
     let built_in = || DriverState { available: true, detail: "built in".into(), searched: true };
     let mut drivers = Drivers { hackrf: built_in(), airspy: built_in(), hydrasdr: built_in(), bladerf: bladerf::info(), usrp: uhd::info(), ..Default::default() };
+    // (What may take seconds first: the radios plugged in are listed as they are once it's done.)
+    let on_network = network(sources, ask);
+    let mut usrps = Vec::new();
+    if search && drivers.usrp.available {
+        drivers.usrp.searched = true;
+        match uhd::find("") {
+            Ok(v) => usrps.extend(v.iter().map(|s| usrp_found(s))),
+            Err(e) => drivers.usrp.detail = e,
+        }
+    }
+    let soapys;
+    (soapys, drivers.soapy) = soapy::found(search);
     let mut found = rtl::found();
     found.extend(hackrf::found());
     for lib in airspy::Lib::ALL {
@@ -405,35 +420,77 @@ pub fn radios(search: bool, sources: &[Source], ask: bool) -> ToClient {
         drivers.bladerf.searched = true;
         found.extend(bladerf::found());
     }
-    if search && drivers.usrp.available {
-        drivers.usrp.searched = true;
-        match uhd::find("") {
-            Ok(v) => found.extend(v.iter().map(|s| usrp_found(s))),
-            Err(e) => drivers.usrp.detail = e,
-        }
-    }
-    let soapy;
-    (soapy, drivers.soapy) = soapy::found(search);
-    found.extend(soapy);
-    told(found, drivers, sources, ask)
+    found.extend(usrps);
+    found.extend(soapys);
+    told(found, drivers, sources, on_network)
 }
 
 /// The `radios` message of the radios the drivers found (`found`, each driver's state in `drivers`:
-/// a kind searched for is listed whole) and those on the network `sources` name ([`network`], asked
-/// with `ask`): each with which source has it open and what was noted of it being taken. What was
+/// a kind searched for is listed whole) and those on the network `sources` name (`on_network`,
+/// [`network`]'s): each with which source has it open and what was noted of it being taken. What was
 /// noted of a radio of a kind listed whole that isn't among them is forgotten.
-fn told(mut found: Vec<FoundRadio>, drivers: Drivers, sources: &[Source], ask: bool) -> ToClient {
+fn told(mut found: Vec<FoundRadio>, drivers: Drivers, sources: &[Source], on_network: Vec<FoundRadio>) -> ToClient {
     for f in found.iter_mut() {
         f.taken = taken(&f.kind, &f.id);
         f.open_by = f.open_by.or_else(|| held(&f.kind, &f.id));
     }
-    found.extend(network(sources, ask));
+    found.extend(on_network);
     let mut whole = vec!["rtlsdr", "hackrf", "airspy", "hydrasdr", "spyserver"];
     whole.extend([("bladerf", drivers.bladerf.searched), ("usrp", drivers.usrp.searched), ("soapy", drivers.soapy.driver.searched)].into_iter().filter(|(_, l)| *l).map(|(k, _)| k));
     // (A radio on the network is kept by the server its source names.)
-    let here: std::collections::HashSet<Key> = found.iter().filter(|f| f.by != Device::Address).map(|f| key(&f.kind, &f.id)).chain(sources.iter().filter_map(on_network).map(|n| key(n.kind, &n.server))).collect();
+    let here: std::collections::HashSet<Key> = found.iter().filter(|f| f.by != Device::Address).map(|f| key(&f.kind, &f.id)).chain(sources.iter().filter_map(self::on_network).map(|n| key(n.kind, &n.server))).collect();
     TAKEN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !whole.contains(&k.0.as_str()) || here.contains(k));
     ToClient::Radios { radios: found, drivers }
+}
+
+/// What listing the radios is to do besides the quick part: search for USRPs and SoapySDR devices; ask the radios on the
+/// network what they are ([`radios`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Look {
+    pub search: bool,
+    pub ask: bool,
+}
+
+/// The lists of radios told to every connection with control, which can take seconds and overlap: a search, the
+/// config's radios on the network changed, a SoapyRemote server found. Only the newest begun is told, so an older one
+/// never takes the place of a newer; and as it does what those it overtakes were to ([`Look`]), a search is never lost.
+#[derive(Clone, Default)]
+pub struct Listings {
+    begun: Newest,
+    /// What those begun since the last one told were to do.
+    due: Arc<Mutex<Look>>,
+}
+
+/// One of [`Listings`], begun.
+pub struct Listing {
+    of: Listings,
+    me: Turn,
+    look: Look,
+}
+
+impl Listings {
+    pub fn begin(&self, look: Look) -> Listing {
+        let mut due = self.due.lock().unwrap();
+        *due = Look { search: due.search | look.search, ask: due.ask | look.ask };
+        Listing { of: self.clone(), me: self.begun.begin(), look: *due }
+    }
+}
+
+impl Listing {
+    /// List the radios, and tell them unless a newer list is on its way. `sources`: the config's, read once this was begun.
+    pub fn tell(self, hub: &Hub, sources: &[Source]) {
+        self.tell_by(hub, |l| radios(l.search, sources, l.ask));
+    }
+
+    fn tell_by(self, hub: &Hub, list: impl FnOnce(Look) -> ToClient) {
+        let m = list(self.look);
+        // (Held while it's told: a newer one is told after it.)
+        let mut due = self.of.due.lock().unwrap();
+        if self.me.is_newest() {
+            *due = Look::default();
+            crate::runtime::publish(hub, m);
+        }
+    }
 }
 
 /// The `radios` message of `found` and `sources`' radios on the network, as [`radios`] sends it, for tests.
@@ -442,7 +499,7 @@ pub(crate) fn told_of(found: Vec<FoundRadio>, sources: &[Source]) -> ToClient {
     let built_in = || DriverState { available: true, detail: "built in".into(), searched: true };
     let missing = |what: &str| DriverState { available: false, detail: format!("{what} not found (looked for lib{what}.so)"), searched: false };
     let soapy = trunk_app::protocol::SoapyState { driver: missing("SoapySDR"), ..Default::default() };
-    told(found, Drivers { usrp: missing("uhd"), hackrf: built_in(), airspy: built_in(), hydrasdr: built_in(), bladerf: missing("bladeRF"), soapy }, sources, true)
+    told(found, Drivers { usrp: missing("uhd"), hackrf: built_in(), airspy: built_in(), hydrasdr: built_in(), bladerf: missing("bladeRF"), soapy }, sources, network(sources, true))
 }
 
 /// A source's radio on the network, if it is one ([`Source::server`]).
@@ -529,6 +586,30 @@ pub fn rates_shown(found: &FoundRadio) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A list begun before another isn't told after it, and what it was to do the newer one does: a search going on as the
+    /// config changes is in the list that follows. What's been told is no longer due.
+    #[test]
+    fn an_older_list_of_radios_never_takes_a_newers_place() {
+        let (hub, mut rx) = tokio::sync::broadcast::channel(8);
+        let lists = Listings::default();
+        let named = |l: Look| told_of(vec![FoundRadio { kind: "usrp".into(), id: format!("{l:?}"), ..Default::default() }], &[]);
+        let mut told = || match rx.try_recv().ok().as_deref() {
+            Some(crate::runtime::Out::Control(j)) => Some(serde_json::from_str::<serde_json::Value>(&j.to_string()).unwrap()["radios"][0]["id"].as_str().unwrap().to_string()),
+            _ => None,
+        };
+        let search = lists.begin(Look { search: true, ask: false });
+        let changed = lists.begin(Look { search: false, ask: true });
+        let server = lists.begin(Look::default());
+        changed.tell_by(&hub, named);
+        assert_eq!(told(), None, "one newer is on its way");
+        server.tell_by(&hub, named);
+        assert_eq!(told(), Some(format!("{:?}", Look { search: true, ask: true })));
+        search.tell_by(&hub, named);
+        assert_eq!(told(), None, "older than the one told");
+        lists.begin(Look::default()).tell_by(&hub, named);
+        assert_eq!(told(), Some(format!("{:?}", Look::default())));
+    }
 
     /// #219: a Windows DLL that's there but won't load says why, not only "LoadLibraryExW failed".
     #[test]

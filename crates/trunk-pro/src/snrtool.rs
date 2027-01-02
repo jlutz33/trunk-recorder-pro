@@ -317,7 +317,7 @@ fn run_p2(iq: &[Complex32], rate: f64, v: &Variant, key: (u32, u32, u32)) -> Cou
     use trunk_core::trunk::tdma::TdmaTracker;
     use trunk_core::trunk::voice::TrackerOut;
     let mut bank = p2_bank(rate, v);
-    let mut tr = TdmaTracker::new(1, None);
+    let mut tr = TdmaTracker::new(1, trunk_core::mbe::Sound::default(), None);
     tr.set_key(key.0, key.1, key.2);
     let (mut groups, mut out) = (Vec::new(), Vec::new());
     let mut n = Count::default();
@@ -455,7 +455,7 @@ pub fn quality(a: &Args) {
     for name in a.get("variant").unwrap_or("base").split(',') {
         let v = variant(name, "p2");
         let mut bank = p2_bank(rate, &v);
-        let mut tr = TdmaTracker::new(1, None);
+        let mut tr = TdmaTracker::new(1, trunk_core::mbe::Sound::default(), None);
         tr.set_key(hexarg("nac"), hexarg("sysid"), hexarg("wacn"));
         let (mut groups, mut out) = (Vec::new(), Vec::new());
         let (mut n, mut clean, mut errs) = (0u64, 0u64, 0u64);

@@ -57,12 +57,20 @@ impl Tx {
     /// The frames of a radio that says otherwise of its voice than it should: link control with
     /// service options `svc`, and what `sent` makes of each encryption sync.
     pub fn frames_as(&self, svc: u8, sent: impl Fn(EncryptionSync) -> EncryptionSync) -> Vec<Vec<u8>> {
+        self.frames_on(self.talkgroup, &group_voice_lc(svc, self.talkgroup, self.source), sent)
+    }
+
+    /// The frames of a private call, in the clear, to radio `target`.
+    pub fn frames_to(&self, target: u32) -> Vec<Vec<u8>> {
+        self.frames_on(0, &unit_voice_lc(target, self.source), |es| es)
+    }
+
+    fn frames_on(&self, talkgroup: u16, lc: &[u8; 9], sent: impl Fn(EncryptionSync) -> EncryptionSync) -> Vec<Vec<u8>> {
         let es = |s: usize| match &self.cipher {
             Some((es, _)) => EncryptionSync { mi: self.mi(s).unwrap(), ..*es },
             None => EncryptionSync { algid: super::crypt::ALGID_CLEAR, keyid: 0, mi: [0; 9] },
         };
-        let mut out = vec![hdu(self.nac, &sent(es(0)), self.talkgroup)];
-        let lc = group_voice_lc(svc, self.talkgroup, self.source);
+        let mut out = vec![hdu(self.nac, &sent(es(0)), talkgroup)];
         for s in 0..self.superframes() {
             let ks = self.cipher.as_ref().map(|(e, key)| {
                 let alg = Algorithm::from_algid(e.algid).expect("an ALGID the synth can encrypt with");
@@ -77,7 +85,7 @@ impl Tx {
                     bits
                 })
             };
-            out.push(ldu1(self.nac, &lc, &ldu(0)));
+            out.push(ldu1(self.nac, lc, &ldu(0)));
             out.push(ldu2(self.nac, &sent(es(s + 1)), &ldu(1)));
         }
         out.push(frame(self.nac, TDU, |_| {}));
@@ -90,6 +98,12 @@ pub fn group_voice_lc(svc_opts: u8, talkgroup: u16, source: u32) -> [u8; 9] {
     let [t0, t1] = talkgroup.to_be_bytes();
     let [_, s0, s1, s2] = source.to_be_bytes();
     [0, 0, svc_opts, 0, t0, t1, s0, s1, s2]
+}
+
+/// A unit-to-unit voice channel user link control word (LCO 3).
+pub fn unit_voice_lc(target: u32, source: u32) -> [u8; 9] {
+    let ([_, t0, t1, t2], [_, s0, s1, s2]) = (target.to_be_bytes(), source.to_be_bytes());
+    [3, 0, 0, t0, t1, t2, s0, s1, s2]
 }
 
 #[inline]
@@ -573,6 +587,25 @@ mod tests {
         let once = clear.frames_as(0, |c| if first.replace(false) { EncryptionSync { mi: [0; 9], ..es(ALGID_AES_256, 1) } } else { c });
         let h = hear(&once, None, 0.0);
         assert_eq!((h.cipher.len(), h.voice.len()), (0, clear.voice.len()));
+    }
+
+    /// A cipher we don't know: syncs that run on from each other are a radio's, and say encrypted. One, or
+    /// several that don't, are wrong words: clear voice is all played.
+    #[test]
+    fn an_unknown_cipher_is_believed_when_its_syncs_run_on() {
+        let t = tx(Some((es(ALGID_AES_256, 0x370E), vec![7; 32])), 3);
+        let h = hear(&t.frames_as(0, |es| EncryptionSync { algid: 0x48, ..es }), None, 0.0);
+        assert_eq!(h.cipher, [CipherId { algid: 0x48, keyid: 0x370E }]);
+        let clear = tx(None, 4);
+        for wrong in [1, 4] {
+            let n = std::cell::Cell::new(0);
+            let frames = clear.frames_as(0, |c| {
+                n.set(n.get() + 1);
+                if n.get() <= wrong { EncryptionSync { algid: 0x48, ..es(ALGID_AES_256, 1) } } else { c }
+            });
+            let h = hear(&frames, None, 0.0);
+            assert_eq!((h.cipher.len(), h.voice.len()), (0, clear.voice.len()), "{wrong} wrong");
+        }
     }
 
     /// Syncs that say nothing: the voice itself does. Encrypted, it stops being played; clear, it's

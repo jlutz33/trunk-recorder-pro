@@ -58,7 +58,8 @@ impl Where {
             w.push(format!("u.first and u.unit = {}", ps.add(u)));
         }
         if let Some(tg) = self.talkgroup {
-            w.push(format!("c.talkgroup = {}", ps.add(tg)));
+            // (Not a private call to the radio of its number, which is kept in `detail` of those few.)
+            w.push(format!("c.talkgroup = {} and (c.detail ->> 'unit_to_unit') is null", ps.add(tg)));
         }
         if let Some(t) = self.from {
             w.push(format!("{start} >= {}", ps.add(t)));
@@ -226,6 +227,13 @@ mod tests {
             let want = CallRecord { system_id: back.record.system_id, ..r.clone() };
             assert_eq!(serde_json::to_value(&back.record).unwrap(), serde_json::to_value(&want).unwrap(), "{}", db.kind());
             assert_eq!((back.path.as_str(), back.audio, back.json), ("ohmarcs/x", true, false));
+            // A private call to the radio of that number, which no talkgroup's page lists.
+            let of_tg = || every_page(&db, CallsQuery { talkgroup: Some(9179), ..Default::default() }, &[]);
+            assert!(of_tg().is_empty(), "{}", db.kind());
+            r.unit_to_unit = false;
+            db.send(Change::Call { row: call_row("ohmarcs/y", &r, true, false, None, 0), live: true });
+            db.flush().unwrap();
+            assert_eq!(of_tg(), ["ohmarcs/y"]);
             assert!(db.one("s/99").unwrap().is_none());
             assert!(db.known("ohmarcs/x").unwrap() && !db.known("s/99").unwrap());
         }

@@ -139,8 +139,8 @@ Afterwards it shows what it **Kept** (or the **Best** one, if it wasn't applied)
 
 To swap a radio or look at it while the others keep recording, editors get **Release** on its card
 while recording (on the desktop app; radios only, not capture files or streams). Beside it the card
-lists what's on the radio: each site whose control channel it has, and the voice channels opened
-on it this run. That's what goes quiet while it's released.
+lists what's on the radio: each site whose control channel it has, and how many voice
+channels were opened on it this run (each conventional call counts as one). That's what goes quiet while it's released.
 
 **Release** closes the radio, so it can be unplugged, swapped or opened by another program. Its
 card shows **Released** with **Resume**, and a site whose control channel was on it shows idle
@@ -345,7 +345,7 @@ and why the kept copy was kept. Click it for the call's **Signal**, **SNR**, how
 | **Clean audio** | Seconds decoded cleanly, the bar against the longest copy: what copies are ranked by (yellow under 90%, red under 70%) |
 | **Errors** | Bit errors corrected (hover: frames too damaged to play) |
 | **Signal**, **SNR** | dB while it was heard |
-| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (another transmission no kept copy had); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
+| (fate) | **Kept** and why: **Most clean audio**, **Preferred site** (nearly as good as the best), **Fewest errors**, **Heard first** (a tie), or **Audio of its own** (voice no kept copy had, such as another transmission); **Duplicate** (a kept copy had all of it); or why it wasn't kept (**Short**) |
 
 See [Multi-site](multi-site.md#calls-heard-on-several-sites) for how copies are judged.
 

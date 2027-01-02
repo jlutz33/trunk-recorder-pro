@@ -1,7 +1,8 @@
 //! Which conventional system a channel belongs in: one the radios can record with the channel in it. The
 //! interface adds what's found on the air by it, and moves channels between systems; Start tells by it a system that
 //! is to be split from one that only needs a radio moved ([`Config::problem`]). (A trunked site's is
-//! [`crate::sites::home_of`].)
+//! [`crate::sites::home_of`].) And whether what was just added, of either kind, can be recorded beside what's on
+//! ([`Config::records_beside`]).
 
 use crate::config::{Channel, Config, Conventional};
 use crate::place::{coverage, place_sources, Placing, Targets};
@@ -38,12 +39,19 @@ impl Config {
         near.into_iter().map(|(_, k)| k).find(|&k| self.channels_fit(k, channels))
     }
 
-    /// Whether conventional system `k` can be recorded beside everything else that's on, the radios as they are set:
-    /// switched on, it leaves no more out of their reach than there was. (With no radio yet: yes.)
-    pub fn records_beside(&self, k: usize) -> bool {
+    /// Whether system `name`, trunked or conventional, or (`site`, by place) that site of it, can be recorded beside
+    /// everything else that's on, the radios as they are set: switched on, it leaves no more out of their reach than
+    /// there was. (With no radio yet: yes.)
+    pub fn records_beside(&self, name: &str, site: Option<usize>) -> bool {
         let unmet = |on: bool| {
             let mut c = self.clone();
-            c.conventional[k].enabled = on;
+            c.conventional.iter_mut().filter(|v| v.short_name == name).for_each(|v| v.enabled = on);
+            for s in c.systems.iter_mut().filter(|s| s.short_name == name) {
+                match site {
+                    None => s.enabled = on,
+                    Some(i) => s.sites.iter_mut().skip(i).take(1).for_each(|x| x.enabled = on),
+                }
+            }
             c.placed().1.unmet()
         };
         self.sources.iter().all(|s| s.audio()) || unmet(true) <= unmet(false)
@@ -109,11 +117,30 @@ mod tests {
     fn a_system_records_beside_the_others_while_the_radios_reach_it() {
         let both = json!([system("low", &[442.1]), system("high", &[450.5])]);
         let mut c = config(&[0.0], both.clone());
-        assert!(!c.records_beside(1));
+        assert!(!c.records_beside("high", None));
         c.conventional[0].enabled = false;
-        assert!(c.records_beside(1));
-        assert!(config(&[0.0, 0.0], both.clone()).records_beside(1));
-        assert!(config(&[], both).records_beside(1));
+        assert!(c.records_beside("high", None));
+        assert!(config(&[0.0, 0.0], both.clone()).records_beside("high", None));
+        assert!(config(&[], both).records_beside("high", None));
+    }
+
+    /// A trunked system, and a site of one, the same: beside what's on of either kind.
+    #[test]
+    fn a_trunked_system_or_site_records_beside_the_others_while_the_radios_reach_it() {
+        let trunked = |name: &str, mhz: &[f64]| json!({ "shortName": name, "sites": mhz.iter().map(|m| json!({ "controlChannelsHz": [m * 1e6] })).collect::<Vec<_>>() });
+        let with = |radios: &[f64], systems: Value| {
+            let mut c = config(radios, json!([system("low", &[442.1])]));
+            c.systems = serde_json::from_value(systems).unwrap();
+            c
+        };
+        let c = with(&[0.0], json!([trunked("near", &[443.5]), trunked("far", &[851.5])]));
+        assert_eq!(["near", "far"].map(|n| c.records_beside(n, None)), [true, false]);
+        assert!(with(&[0.0, 0.0], json!([trunked("far", &[851.5])])).records_beside("far", None));
+        let mut c = with(&[0.0], json!([trunked("metro", &[443.5, 444.5, 851.5])]));
+        assert_eq!([0, 1, 2].map(|i| c.records_beside("metro", Some(i))), [true, true, false]);
+        assert!(!c.records_beside("metro", None), "whole, its far site with it");
+        c.systems[0].sites[2].enabled = false;
+        assert!(c.records_beside("metro", None));
     }
 
     /// Start names the system and says what would help: split it, or switch another off.

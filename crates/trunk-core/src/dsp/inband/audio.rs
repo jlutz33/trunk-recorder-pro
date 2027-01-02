@@ -26,7 +26,9 @@
 use std::sync::{Arc, OnceLock};
 
 use num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+use crate::dsp::simd;
 
 use super::{audio_same, bridges, Chunk, Detector, Found, Origin, ToneKind, ToneSeg, AUDIO_APART, DTMF_HZ, KEYS, KNOX_HZ, MIN_TONE_S};
 
@@ -111,7 +113,7 @@ fn plan() -> &'static (Arc<dyn Fft<f32>>, Vec<f32>) {
     static PLAN: OnceLock<(Arc<dyn Fft<f32>>, Vec<f32>)> = OnceLock::new();
     PLAN.get_or_init(|| {
         let window = (0..WINDOW).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / WINDOW as f32).cos()).collect();
-        (FftPlanner::new().plan_fft_forward(N), window)
+        (simd::fft_forward(N), window)
     })
 }
 

@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost, TalkgroupFilter};
+use super::calls::{Call, Callee, CallConfig, CallEnd, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost, TalkgroupFilter};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::frames::after_fade;
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
@@ -433,7 +433,9 @@ pub enum NoteLevel {
 pub struct LiveAudio {
     pub call_id: CallId,
     pub system: u16,
+    /// The talkgroup, or (`unit_to_unit`) the radio called.
     pub talkgroup: u32,
+    pub unit_to_unit: bool,
     /// Who is talking (0: not known).
     pub unit: u32,
     /// 8 kHz.
@@ -445,13 +447,18 @@ pub struct LiveAudio {
 }
 
 impl LiveAudio {
+    /// Who its call is to.
+    pub fn callee(&self) -> Callee {
+        Callee::of(self.talkgroup, self.unit_to_unit)
+    }
+
     /// Voice of call `call_id` of `system` (`call`: its copy, None when it's gone already), trunked or conventional;
     /// `recorded_decrypted`: its recording found it decrypted ([`Call::decrypted_voice`]). Fail closed: digital voice
     /// of a call that's gone is not known to be clear, and isn't given to a plugin as if it were.
     pub fn of(call_id: CallId, system: u16, call: Option<&Call>, samples: Vec<f32>, frames: Vec<super::frames::VoiceFrame>, recorded_decrypted: bool) -> LiveAudio {
         let decrypted = call.map_or(!frames.is_empty(), |c| c.decrypted_voice(recorded_decrypted));
-        let (talkgroup, unit) = call.map_or((0, 0), |c| (c.talkgroup, c.talker().map_or(0, |s| s.src)));
-        LiveAudio { call_id, system, talkgroup, unit, samples, frames, decrypted }
+        let (to, unit) = call.map_or((Callee::Group(0), 0), |c| (c.callee(), c.talker().map_or(0, |s| s.src)));
+        LiveAudio { call_id, system, talkgroup: to.number(), unit_to_unit: to.radio().is_some(), unit, samples, frames, decrypted }
     }
 }
 
@@ -926,7 +933,7 @@ impl Channel {
 fn on_slot(calls: &[Option<OnSlot>; SLOTS], voice: &dyn VoiceDecoder, slot: u8) -> OnAir {
     let slot = (slot as usize % SLOTS) as u8;
     let c = calls[slot as usize];
-    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot).talkgroup), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
+    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot).to.map(Callee::number)), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
 }
 
 /// A call on a voice channel's slot, and the talkgroup it was granted for.
@@ -1433,7 +1440,7 @@ impl SysHost<'_> {
         if let Some(ch) = rx.channels.get_mut(&key) {
             if ch.voice.kind() == kind {
                 // What the slot already heard of it.
-                r.pending.extend(ch.slots.put(slot, OnSlot::of(call), Some(call.talkgroup)).map(|o| (self.site, call.id, o)));
+                r.pending.extend(ch.slots.put(slot, OnSlot::of(call), Some(call.callee())).map(|o| (self.site, call.id, o)));
                 return Ok(());
             }
             // The frequency carries another kind of call now (P25 Dynamic
@@ -1528,10 +1535,11 @@ impl RecorderHost for SysHost<'_> {
 
     fn record_continued(&mut self, old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.take_recorder(new)?;
-        // (On the same slot: what its voice is under is known.)
-        let under = self.radio.recordings.get(&old.id).and_then(|r| r.under);
+        // (On the same slot: what its voice is under is known, and what was said of its encryption.)
+        let Some((under, tx)) = self.radio.recordings.get_mut(&old.id).map(|r| (r.under, r.rec.tx.carried(new.start_s))) else { return Ok(()) };
         if let Some(r) = self.radio.recordings.get_mut(&new.id) {
-            r.under = under;
+            (r.under, r.decrypted) = (under, tx.next_decrypted());
+            r.rec.tx = tx;
         }
         Ok(())
     }
@@ -2911,6 +2919,10 @@ impl Core {
                 if self.radio.recordings.get(&id).is_some_and(|r| !r.rec.audio.is_empty()) {
                     let mut host = t.host(&mut self.radio, &self.systems[system as usize].cfg);
                     if let Some(next) = t.calls.terminated(id, now, &mut host, &mut self.call_events) {
+                        // (The one that's over said nothing of the next.)
+                        if let Some(r) = self.radio.recordings.get_mut(&next) {
+                            (r.rec.tx, r.decrypted) = Default::default();
+                        }
                         went_on.push((id, next));
                     }
                 }
@@ -3001,7 +3013,7 @@ impl Core {
                     }
                 }
                 TrackerOut::WrongKey(c) => {
-                    let tg = call.map(|c| c.talkgroup);
+                    let tg = call.and_then(|c| c.callee().group());
                     Self::wrong_key(&mut self.wrong_keys, &mut self.events, system, Some(site), c, tg);
                 }
                 TrackerOut::Decrypted => {
@@ -3034,7 +3046,7 @@ impl Core {
                 TrackerOut::Marker(_) | TrackerOut::Talkgroup(_) | TrackerOut::Ended | TrackerOut::Tap(_) => {}
                 TrackerOut::Position(p) => self.events.extend(CallManager::position(system, call, &p, &mut self.call_events)),
                 TrackerOut::Alias(a) => {
-                    let tg = call.map(|c| c.talkgroup);
+                    let tg = call.and_then(|c| c.callee().group());
                     self.learn_alias(system, Some(site), a, tg);
                 }
                 TrackerOut::BaseStationId(call_sign) => {
@@ -3043,9 +3055,10 @@ impl Core {
                     }
                 }
                 TrackerOut::AliasLc(sign) => {
-                    let tg = call.map_or(0, |c| c.talkgroup);
+                    // (A radio called is no talkgroup to say it of.)
+                    let tg = call.map_or(Some(0), |c| c.callee().group());
                     t.alias_lc[sign as usize] += 1;
-                    if sign == AliasLc::Protected && t.lc_protected_tgs.insert(tg) {
+                    if let Some(tg) = tg.filter(|&tg| sign == AliasLc::Protected && t.lc_protected_tgs.insert(tg)) {
                         let text = format!("Talkgroup {tg}: link control is encrypted, so its radios' talker aliases can't be read");
                         self.events.push(t.note(NoteLevel::Info, text));
                     }
@@ -3068,7 +3081,7 @@ impl Core {
         }
         let signals: &[Signal] = self.systems.get(call.system as usize).map_or(&[], |s| &s.cfg.signals);
         for (pattern, src) in heard {
-            let signals: Vec<String> = matching(signals, &pattern, call.talkgroup).map(String::from).collect();
+            let signals: Vec<String> = matching(signals, &pattern, call.callee()).map(String::from).collect();
             if pattern.kind == PatternKind::Beep && signals.is_empty() {
                 continue;
             }
@@ -3852,6 +3865,7 @@ impl<T> Unpoisoned<T> for Mutex<T> {
 mod tests {
     use super::*;
     use super::super::calls::{CallEnd, Voice};
+    use crate::loudness::Normalize;
 
     /// An engine with one stream (a source of audio) and conventional `rows` on it, of system `sys`.
     fn on_a_stream(sys: SystemConfig, rows: Vec<ConvChannel>) -> Engine {
@@ -4751,7 +4765,7 @@ mod tests {
     fn two_sites_core(east_good: usize, prefer: &str, dedupe: bool, east_audio: usize, min_call_s: f64, system_prefers: &str) -> (Core, [CallId; 3]) {
         use super::super::frames::{Codec, VoiceFrame};
         let tgs: Talkgroups = [(101, super::super::talkgroups::Talkgroup { number: 101, preferred_site: prefer.into(), ..Default::default() })].into_iter().collect();
-        let save = SaveRules { normalize: false, min_call_s, ..Default::default() };
+        let save = SaveRules { normalize: Normalize::Off, min_call_s, ..Default::default() };
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
         let sys = |name: &str, sites| SystemConfig { talkgroups: tgs.clone(), save, preferred_site: system_prefers.into(), ..SystemConfig::trunked(name, sites) };
         let cfg = EngineConfig {
@@ -4895,7 +4909,7 @@ mod tests {
     fn with_conversation_mode_off_each_transmission_is_saved_once() {
         use super::super::frames::{Codec, VoiceFrame};
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();
@@ -4949,7 +4963,7 @@ mod tests {
     fn calls_released_together_are_written_as_they_were_said() {
         use super::super::frames::{Codec, VoiceFrame};
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();
@@ -4992,7 +5006,7 @@ mod tests {
     /// (talkgroup 101 told of with [`say`], its voice channels' output with [`heard`]).
     fn east_west(conversation: bool) -> Core {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = conversation;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         Core::new(cfg).unwrap()
@@ -5233,7 +5247,7 @@ mod tests {
 
     fn three_sites(conversation: bool) -> Core {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6), site("south", 851.4125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6), site("south", 851.4125e6)]) };
         sys.calls.conversation = conversation;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         Core::new(cfg).unwrap()
@@ -5374,7 +5388,7 @@ mod tests {
         const EPOCH: f64 = 1_700_000_000_000.0;
         // Two calls, the second at 50 s; `step`: the wall clock is corrected 30 s ahead mid-way through the first.
         let run = |step: Option<f64>| {
-            let mut cfg = one_site("d", |s| s.save.normalize = false);
+            let mut cfg = one_site("d", |s| s.save.normalize = Normalize::Off);
             cfg.epoch_ms_at_zero = EPOCH;
             let mut e = Core::new(cfg).unwrap();
             let grant = |e: &mut Core, t: f64, src: i64| handle(e, 0, &[Message { kind: MessageType::Grant, time_s: t, talkgroup: 101, freq_hz: 851_500_000, source: src, ..Default::default() }]);
@@ -5418,7 +5432,7 @@ mod tests {
     #[test]
     fn copies_on_two_sites_share_the_first_copys_epoch() {
         let site = |n: &str, cc: f64| SiteConfig { name: n.into(), control_channels: vec![cc], ..Default::default() };
-        let mut sys = SystemConfig { save: SaveRules { normalize: false, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
+        let mut sys = SystemConfig { save: SaveRules { normalize: Normalize::Off, ..Default::default() }, ..SystemConfig::trunked("dc", vec![site("east", 851.0125e6), site("west", 851.2125e6)]) };
         sys.calls.conversation = false;
         let cfg = EngineConfig { systems: vec![sys], sources: vec![SourceConfig { center_hz: 851e6, rate_hz: 2.4e6, auto_tune: false, guard_hz: DEFAULT_GUARD_HZ, ..Default::default() }], ..Default::default() };
         let mut e = Core::new(cfg).unwrap();

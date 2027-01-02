@@ -12,9 +12,12 @@
 //! A call asks for it where it's saved ([`Cleaning`], with its audio before levelling); it's done where
 //! its .m4a is made, off the engine's thread, and only if one is.
 
+use crate::dsp::inband::{beside_tone, TONE_FADE};
 use crate::loudness::Level;
 use num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+use crate::dsp::simd;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -38,9 +41,6 @@ const MIN_BLOCKS: usize = 8;
 const MIN_LEN: usize = 4000;
 /// A reading this quiet is silence, not noise (mean power of the samples: −90 dBFS).
 const SILENCE: f32 = 1e-9;
-/// Either side of a tone: kept as it is, then faded into the rest.
-const TONE_PAD: usize = 160;
-const TONE_FADE: usize = 80;
 const TINY: f32 = 1e-12;
 
 type Bins = [f32; BINS];
@@ -55,8 +55,7 @@ struct Plan {
 fn plan() -> &'static Plan {
     static PLAN: OnceLock<Plan> = OnceLock::new();
     PLAN.get_or_init(|| {
-        let mut p = FftPlanner::new();
-        Plan { forward: p.plan_fft_forward(N), inverse: p.plan_fft_inverse(N), window: std::array::from_fn(|i| (std::f32::consts::PI * i as f32 / N as f32).sin()) }
+        Plan { forward: simd::fft_forward(N), inverse: simd::fft_inverse(N), window: std::array::from_fn(|i| (std::f32::consts::PI * i as f32 / N as f32).sin()) }
     })
 }
 
@@ -105,7 +104,7 @@ pub fn reduce(x: &[f32], max_db: f32, tones: &[Range<usize>]) -> Vec<f32> {
             sum[k] += (z[k].norm_sqr() + z[(N - k) % N].norm_sqr()) * (0.5 / BLOCK as f32);
         }
     }
-    let kept = |r: &Range<usize>| r.start.saturating_sub(TONE_PAD)..r.end.saturating_add(TONE_PAD).min(x.len());
+    let kept = |r: &Range<usize>| beside_tone(r, x.len());
     let heard: Vec<bool> = power
         .iter()
         .enumerate()

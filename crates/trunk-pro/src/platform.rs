@@ -69,6 +69,12 @@ pub fn computer_name() -> String {
     NAME.get_or_init(ask_computer_name).clone()
 }
 
+/// What this recorder is called, to others: its name in the config (`server.name`), else this computer's. The network
+/// listing and plugins are told this; the tab's title is worked out the same way, in the page.
+pub fn recorder_name(server: &trunk_app::config::Server) -> String {
+    Some(server.name.trim()).filter(|n| !n.is_empty()).map_or_else(computer_name, str::to_string)
+}
+
 fn ask_computer_name() -> String {
     let named = if cfg!(target_os = "macos") {
         std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())

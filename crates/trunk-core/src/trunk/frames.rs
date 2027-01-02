@@ -12,8 +12,12 @@ pub const ERROR_INTERVAL_S: f64 = 10.0;
 const INTERVAL_SAMPLES: usize = (ERROR_INTERVAL_S * SAMPLE_RATE as f64) as usize;
 
 /// The longest gap in a transmission's voice, s: after a longer one, what comes next is another's.
-/// (P25 Phase 1 tells its own from another's after longer: [`super::tracker`].)
+/// (P25 Phase 1 tells its own from another's after longer: [`FADE_S`].)
 pub const MAX_GAP_S: f64 = 1.0;
+/// The longest fade any is known again after, s: a P25 Phase 1 radio's ([`super::tracker::VoiceTracker::goes_on`]).
+/// It sends its LDUs on a beat of its own, LDU1 and LDU2 in turn, so another transmission's first would pass for
+/// the next of this one's about one time in 60. (A repeater's slots keep one beat whoever talks: [`MAX_GAP_S`].)
+pub const FADE_S: f64 = 3.0;
 /// How far off its grid a voice block after a gap may come, s: further off, it is another radio's.
 const GRID_S: f64 = 0.003;
 
@@ -27,15 +31,10 @@ pub fn on_grid(last: f64, t: f64, block_s: f64) -> bool {
     (t - last - (blocks_missed(last, t, block_s) + 1) as f64 * block_s).abs() <= GRID_S
 }
 
-/// Voice blocks lost between one heard at `last` and the next at `t`: those missed, or none when the
-/// next is off the last one's grid (another transmission's, the end of the one before missed).
-fn blocks_lost(last: f64, t: f64, block_s: f64) -> u32 {
-    if on_grid(last, t, block_s) { blocks_missed(last, t, block_s) } else { 0 }
-}
-
 /// Whether `frames`, heard after none for a while, go on with the transmission before: their decoder says the
 /// voice between was its own and never arrived ([`VoiceFrame::lost`]), a fade. The one answer to that, for where
-/// calls and their transmissions divide ([`super::calls::CallConfig::new_transmission`], [`super::record::Transmissions`]).
+/// calls, their transmissions and the taps' streams divide ([`super::calls::CallConfig::new_transmission`],
+/// [`super::record::Transmissions`], [`super::taps::Streams`]).
 pub fn after_fade(frames: &[VoiceFrame]) -> bool {
     frames.first().and_then(|f| f.lost).is_some_and(|n| n > 0)
 }
@@ -48,10 +47,10 @@ pub struct VoiceGaps {
 }
 
 impl VoiceGaps {
-    /// A block heard at `t`: those missed since the last one (0 with none before it, after more than
-    /// [`MAX_GAP_S`], or off the last one's grid).
-    pub fn block(&mut self, t: f64, block_s: f64) -> u32 {
-        self.last.replace(t).filter(|l| t - l <= MAX_GAP_S).map_or(0, |last| blocks_lost(last, t, block_s))
+    /// A block heard at `t`: those missed since the last one. None: it goes on from none (it's the first, or
+    /// comes after more than [`MAX_GAP_S`], or off the last one's grid: another transmission's).
+    pub fn block(&mut self, t: f64, block_s: f64) -> Option<u32> {
+        self.last.replace(t).filter(|&l| t - l <= MAX_GAP_S && on_grid(l, t, block_s)).map(|l| blocks_missed(l, t, block_s))
     }
 
     /// Whether, in a transmission's voice, a block is due at `t`.
@@ -129,8 +128,8 @@ impl FrameErrors {
         i.lost = lost_in_both(i.lost, f.lost);
     }
 
-    /// The share of voice frames decoded cleanly (not repeated, muted or
-    /// lost), 0–1; None with no frames (analog).
+    /// The share of the voice frames that came that were decoded cleanly (not [`VoiceFrame::bad`]),
+    /// 0–1; None with no frames (analog). Those that never arrived ([`Self::lost`]) aren't among them.
     pub fn clean_share(&self) -> Option<f64> {
         let (n, bad) = self.intervals.iter().fold((0u64, 0u64), |(n, b), i| (n + i.frames as u64, b + i.bad_frames as u64));
         (n > 0).then(|| (n - bad) as f64 / n as f64)
@@ -232,6 +231,13 @@ impl CallFrames {
         }
         self.stats.push(FrameStat::of(f));
         self.errors.add(f);
+    }
+
+    /// Whether any of samples `at` of the call's `audio_len` is voice decoded as sent: a frame neither repeated nor
+    /// muted, nor filler. Audio with no frames (analog), or not in step with them: all of it is.
+    pub fn decoded_in(&self, at: &std::ops::Range<usize>, audio_len: usize) -> bool {
+        let frame = self.errors.frame_samples();
+        self.stats.is_empty() || self.stats.len() * frame != audio_len || self.stats.iter().take(at.end.div_ceil(frame)).skip(at.start / frame).any(|s| !s.bad && !s.filler)
     }
 
     /// Frames so far.
@@ -376,12 +382,12 @@ mod tests {
     #[test]
     fn gaps_are_told_only_inside_a_transmission() {
         let mut g = VoiceGaps::default();
-        assert_eq!([0.0, 0.06, 0.24, 0.3].map(|t| g.block(t, 0.06)), [0, 0, 2, 0]);
-        assert_eq!(g.block(0.3 + 0.21, 0.06), 0, "off its grid: another radio's");
-        assert_eq!(g.block(0.51 + 1.2, 0.06), 0, "too long after");
+        assert_eq!([0.0, 0.06, 0.24, 0.3].map(|t| g.block(t, 0.06)), [None, Some(0), Some(2), Some(0)]);
+        assert_eq!(g.block(0.3 + 0.21, 0.06), None, "off its grid: another radio's");
+        assert_eq!(g.block(0.51 + 1.2, 0.06), None, "too long after");
         g.over();
         assert!(!g.due(1.77, 0.06));
-        assert_eq!(g.block(1.71 + 0.18, 0.06), 0, "another transmission");
+        assert_eq!(g.block(1.71 + 0.18, 0.06), None, "another transmission");
     }
 
     #[test]

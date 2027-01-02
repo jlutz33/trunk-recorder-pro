@@ -2357,7 +2357,7 @@ impl Session {
             Event::CopyEnd(_) => {}
             Event::CallStart(c) => {
                 let short = self.system_name(c.system).to_string();
-                self.share.call(&short, c.talkgroup);
+                self.share.call(&short, c.callee());
                 if self.plugin_topics.calls {
                     out.push(Output::Plugin(HostMessage::CallStart(self.call_info(&c))));
                 }
@@ -4189,7 +4189,7 @@ mod tone_tests {
         .unwrap();
         let mut s = Session::new(cfg, &Default::default(), 1.75e12, &|_| None, |_| 0).unwrap();
         let frame = VoiceFrame { codec: Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: FrameKind::Voice, tone: None, lost: None, air: None };
-        let audio = LiveAudio { call_id: 7, system: 0, talkgroup: 1, unit: 0, samples: vec![0.0; 160], frames: vec![frame], decrypted: false };
+        let audio = LiveAudio { call_id: 7, system: 0, talkgroup: 1, unit_to_unit: false, unit: 0, samples: vec![0.0; 160], frames: vec![frame], decrypted: false };
         let live = |s: &mut Session| {
             let mut out = Vec::new();
             s.handle(Event::Audio(audio.clone()), &mut out);

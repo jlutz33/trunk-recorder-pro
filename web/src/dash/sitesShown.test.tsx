@@ -19,7 +19,7 @@ const s = {
   calls: [call(1, "dcfd", "recording"), call(2, "dcfd", "recording", ["south"]), call(3, "south", "monitoring", ["dcfd"])],
   log: { dcfd: [line("dcfd", "one's grant"), line("south", "two's grant"), line("south", "two's join", "affiliation"), line("west", "three's grant"), line(undefined, "an alias", "alias")] },
   dropped: [lost(1, "dcfd"), lost(2, "south")],
-  units: {}, unitNames: {}, mdcUnits: {}, talkgroups: {}, config: null, status: null, listen: false, listenSystem: null, listenTalkgroup: null, nowPlaying: null,
+  units: {}, unitNames: {}, mdcUnits: {}, talkgroups: {}, config: null, status: null, listen: false, listenSystem: null, listenTo: null, nowPlaying: null,
 } as unknown as AppState;
 /** (`ran`: the name it runs with, renamed in Setup since.) */
 const site = (id: number, name: string, ran = name) => ({ id, name, key: "", status: { name: ran } }) as unknown as DashSite;
