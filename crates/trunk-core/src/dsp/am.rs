@@ -39,7 +39,9 @@
 use std::sync::Arc;
 
 use num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+use crate::dsp::simd;
 
 use super::filters::{butter_highpass4, Biquad};
 use super::fm::{AudioResampler, ChannelFilter};
@@ -203,7 +205,7 @@ impl CarrierLine {
         let len = 2f64.powf((rate * LINE_FFT_S).log2().round()).max(64.0) as usize;
         let search = (half_bw - LINE_EDGE_HZ).max(half_bw / 2.0);
         let k = (search / rate * len as f64).round().max(1.0) as i64;
-        let fft = FftPlanner::new().plan_fft_forward(len);
+        let fft = simd::fft_forward(len);
         let scratch = vec![Complex32::default(); fft.get_inplace_scratch_len()];
         // Band power P through the meter (noise bandwidth 2·half_bw) is a
         // density P / (2·half_bw), a variance per sample of that × rate, and

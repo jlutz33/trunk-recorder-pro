@@ -16,7 +16,9 @@
 use std::sync::Arc;
 
 use num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+use crate::dsp::simd;
 
 use super::iq_slice::IqSlice;
 
@@ -86,7 +88,7 @@ impl Profiler {
     pub fn new(rate_hz: f64, seconds: f64) -> Self {
         // Bins of ~1 kHz or finer, whatever the rate.
         let n = ((rate_hz / 1000.0).max(1.0) as usize).next_power_of_two().clamp(2048, 32768);
-        let fft = FftPlanner::<f32>::new().plan_fft_forward(n);
+        let fft = simd::fft_forward(n);
         let window = (0..n).map(|i| (0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / n as f64).cos()) as f32).collect();
         let want_frames = ((seconds * rate_hz / n as f64).ceil() as usize).max(ROWS);
         Profiler {
@@ -262,7 +264,7 @@ mod tests {
     /// `slope_db` per % of the band, plus a few carriers.
     fn synth(rate: f64, flat: f64, slope_db: f64, seconds: f64) -> Vec<Complex32> {
         let n = 4096;
-        let fft = FftPlanner::<f32>::new().plan_fft_inverse(n);
+        let fft = simd::fft_inverse(n);
         let mut seed = 0x2545_f491_4f6c_dd1du64;
         let mut rnd = move || {
             seed ^= seed << 13;

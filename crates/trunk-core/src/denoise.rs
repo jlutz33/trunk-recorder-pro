@@ -15,7 +15,9 @@
 use crate::dsp::inband::{beside_tone, TONE_FADE};
 use crate::loudness::Level;
 use num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
+
+use crate::dsp::simd;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
@@ -53,8 +55,7 @@ struct Plan {
 fn plan() -> &'static Plan {
     static PLAN: OnceLock<Plan> = OnceLock::new();
     PLAN.get_or_init(|| {
-        let mut p = FftPlanner::new();
-        Plan { forward: p.plan_fft_forward(N), inverse: p.plan_fft_inverse(N), window: std::array::from_fn(|i| (std::f32::consts::PI * i as f32 / N as f32).sin()) }
+        Plan { forward: simd::fft_forward(N), inverse: simd::fft_inverse(N), window: std::array::from_fn(|i| (std::f32::consts::PI * i as f32 / N as f32).sin()) }
     })
 }
 

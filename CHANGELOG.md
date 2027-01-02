@@ -25,6 +25,13 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **The corpus decodes the same on every computer.** Its nightly run failed on a capture blessed on a Mac: the Linux x86-64
+  runner decoded one voice frame fewer on a weak call. The FFT library has its own code for each kind of CPU (NEON, SSE4.1,
+  AVX), and each rounds its own way. `tool corpus run` now plans FFTs on the library's plain code, the same arithmetic
+  everywhere, and `TRUNK_PRO_FFT=plain` does that for any run
+  ([Environment variables](docs/command-line.md#environment-variables)). The recorder decodes as before, on the CPU's
+  code: the plain code takes 60 to 180 % more instructions for a replay. Four captures' expected output is blessed again.
+
 - **DMR Tier III and Capacity Max: a call's radios are the ones talking** (#536). A site repeats a call's grant while it goes
   on, for radios joining late, and some name the radio that set the call up in every one. Each was taken for a change of talker, so
   the call's list of radios went back and forth about once a second, mostly naming the wrong one, in its JSON, in what plugins are
