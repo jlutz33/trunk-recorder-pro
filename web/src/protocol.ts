@@ -1699,6 +1699,8 @@ export interface DroppedCall {
   system: string;
   site?: string;
   talkgroup: number;
+  /** `talkgroup` is a radio, not a group: a private call to it. Absent: a group's. */
+  unitToUnit?: boolean;
   /** Its talkgroup's name ("": none). */
   alphaTag: string;
   freqHz: number;
@@ -2609,6 +2611,7 @@ export interface UnitFirstSeenEvent extends EventBase {
 export interface WatchersEvent extends EventBase {
   kind: "tgActive" | "unitActive" | "unitAffiliated" | "callVolume";
   system: string;
+  /** (None: `unitActive` of a private call.) */
   talkgroup?: number;
   unit?: number;
   units?: number[];
@@ -3039,10 +3042,13 @@ export interface RadioResultBody {
  */
 export type Capability = "service" | "drivers" | "plugins" | "interfaces" | "host" | "keys" | "calls" | "history" | "tuneGain" | "releaseRadio" | "audioOpus" | "deflateText" | "macIcon";
 
-/** One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups'. Neither: every call. */
+/** One of what a `listen` wants: a system's calls (its `id`) and / or one of its talkgroups', or the private calls to one of its radios. None: every call. */
 export interface ListenFilter {
   system?: number | null;
+  /** A talkgroup: not a private call to the radio of its number. */
   talkgroup?: number | null;
+  /** `talkgroup` is a radio: the private calls to it, as a call says it. */
+  unitToUnit?: boolean;
 }
 
 /** A gain as set: each knob (`lna`, `mixer`, `vga`, `amp`, `pga`; `step`: an Airspy table's; `gain`: the overall dB) and its value. */
@@ -3542,7 +3548,7 @@ export type ToRecorder =
   | { type: "subscribe"; topics: Topic[] }
   /** The history of series (names, or prefixes ending in `*`) over `range` back from now, or `from`–`to` (Unix s), in about `points` points. */
   | { type: "statsQuery"; id: number; series: string[]; range?: StatsRange; from?: number; to?: number; points?: number }
-  /** Recorded calls from the call store, newest first (by start, then path): by system (its short name), talkgroup and radio (a system's own: without one, each system's), and start time (Unix ms, `from` inclusive to `to` exclusive); `cursor`: the last page's `next`; `limit` 1..500 (100). */
+  /** Recorded calls from the call store, newest first (by start, then path): by system (its short name), talkgroup (not private calls to the radio of its number) and radio (a system's own: without one, each system's), and start time (Unix ms, `from` inclusive to `to` exclusive); `cursor`: the last page's `next`; `limit` 1..500 (100). */
   | { type: "callsQuery"; id: number; system?: string; talkgroup?: number; unit?: number; from?: number; to?: number; cursor?: string; limit?: number; path?: string }
   /** Press plugin `plugin`'s button `action` on `value` (the settings object it's on, as edited). */
   | { type: "pluginAction"; id: number; plugin: string; action: string; value: unknown }

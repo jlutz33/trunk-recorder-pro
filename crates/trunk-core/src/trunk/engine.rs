@@ -32,7 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use num_complex::Complex32;
 
-use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost, TalkgroupFilter};
+use super::calls::{Call, Callee, CallConfig, CallEnd, CallEvent, CallId, CallIds, CallManager, NotRecorded, NotSaved, Policy, RecorderHost, TalkgroupFilter};
 use super::conventional::{ConvChannel, ConvConfig, ConvMode, ConvOut, Conventional};
 use super::frames::after_fade;
 use super::message::{AdjacentSite, Message, MessageType, Neighbours};
@@ -433,7 +433,9 @@ pub enum NoteLevel {
 pub struct LiveAudio {
     pub call_id: CallId,
     pub system: u16,
+    /// The talkgroup, or (`unit_to_unit`) the radio called.
     pub talkgroup: u32,
+    pub unit_to_unit: bool,
     /// Who is talking (0: not known).
     pub unit: u32,
     /// 8 kHz.
@@ -445,13 +447,18 @@ pub struct LiveAudio {
 }
 
 impl LiveAudio {
+    /// Who its call is to.
+    pub fn callee(&self) -> Callee {
+        Callee::of(self.talkgroup, self.unit_to_unit)
+    }
+
     /// Voice of call `call_id` of `system` (`call`: its copy, None when it's gone already), trunked or conventional;
     /// `recorded_decrypted`: its recording found it decrypted ([`Call::decrypted_voice`]). Fail closed: digital voice
     /// of a call that's gone is not known to be clear, and isn't given to a plugin as if it were.
     pub fn of(call_id: CallId, system: u16, call: Option<&Call>, samples: Vec<f32>, frames: Vec<super::frames::VoiceFrame>, recorded_decrypted: bool) -> LiveAudio {
         let decrypted = call.map_or(!frames.is_empty(), |c| c.decrypted_voice(recorded_decrypted));
-        let (talkgroup, unit) = call.map_or((0, 0), |c| (c.talkgroup, c.talker().map_or(0, |s| s.src)));
-        LiveAudio { call_id, system, talkgroup, unit, samples, frames, decrypted }
+        let (to, unit) = call.map_or((Callee::Group(0), 0), |c| (c.callee(), c.talker().map_or(0, |s| s.src)));
+        LiveAudio { call_id, system, talkgroup: to.number(), unit_to_unit: to.radio().is_some(), unit, samples, frames, decrypted }
     }
 }
 
@@ -926,7 +933,7 @@ impl Channel {
 fn on_slot(calls: &[Option<OnSlot>; SLOTS], voice: &dyn VoiceDecoder, slot: u8) -> OnAir {
     let slot = (slot as usize % SLOTS) as u8;
     let c = calls[slot as usize];
-    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot).talkgroup), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
+    OnAir { call_id: c.map(|c| c.id), talkgroup: c.map(|c| c.talkgroup).or_else(|| voice.air(slot).to.map(Callee::number)), unit: None, voice_mode: voice.resolved().and_then(VoiceKind::mode) }
 }
 
 /// A call on a voice channel's slot, and the talkgroup it was granted for.
@@ -1433,7 +1440,7 @@ impl SysHost<'_> {
         if let Some(ch) = rx.channels.get_mut(&key) {
             if ch.voice.kind() == kind {
                 // What the slot already heard of it.
-                r.pending.extend(ch.slots.put(slot, OnSlot::of(call), Some(call.talkgroup)).map(|o| (self.site, call.id, o)));
+                r.pending.extend(ch.slots.put(slot, OnSlot::of(call), Some(call.callee())).map(|o| (self.site, call.id, o)));
                 return Ok(());
             }
             // The frequency carries another kind of call now (P25 Dynamic
@@ -3006,7 +3013,7 @@ impl Core {
                     }
                 }
                 TrackerOut::WrongKey(c) => {
-                    let tg = call.map(|c| c.talkgroup);
+                    let tg = call.and_then(|c| c.callee().group());
                     Self::wrong_key(&mut self.wrong_keys, &mut self.events, system, Some(site), c, tg);
                 }
                 TrackerOut::Decrypted => {
@@ -3039,7 +3046,7 @@ impl Core {
                 TrackerOut::Marker(_) | TrackerOut::Talkgroup(_) | TrackerOut::Ended | TrackerOut::Tap(_) => {}
                 TrackerOut::Position(p) => self.events.extend(CallManager::position(system, call, &p, &mut self.call_events)),
                 TrackerOut::Alias(a) => {
-                    let tg = call.map(|c| c.talkgroup);
+                    let tg = call.and_then(|c| c.callee().group());
                     self.learn_alias(system, Some(site), a, tg);
                 }
                 TrackerOut::BaseStationId(call_sign) => {
@@ -3048,9 +3055,10 @@ impl Core {
                     }
                 }
                 TrackerOut::AliasLc(sign) => {
-                    let tg = call.map_or(0, |c| c.talkgroup);
+                    // (A radio called is no talkgroup to say it of.)
+                    let tg = call.map_or(Some(0), |c| c.callee().group());
                     t.alias_lc[sign as usize] += 1;
-                    if sign == AliasLc::Protected && t.lc_protected_tgs.insert(tg) {
+                    if let Some(tg) = tg.filter(|&tg| sign == AliasLc::Protected && t.lc_protected_tgs.insert(tg)) {
                         let text = format!("Talkgroup {tg}: link control is encrypted, so its radios' talker aliases can't be read");
                         self.events.push(t.note(NoteLevel::Info, text));
                     }
@@ -3073,7 +3081,7 @@ impl Core {
         }
         let signals: &[Signal] = self.systems.get(call.system as usize).map_or(&[], |s| &s.cfg.signals);
         for (pattern, src) in heard {
-            let signals: Vec<String> = matching(signals, &pattern, call.talkgroup).map(String::from).collect();
+            let signals: Vec<String> = matching(signals, &pattern, call.callee()).map(String::from).collect();
             if pattern.kind == PatternKind::Beep && signals.is_empty() {
                 continue;
             }

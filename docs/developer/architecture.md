@@ -637,7 +637,8 @@ learned and left out (`LineWatch`).
    a call is filed under is the row's `talkgroup`, else the talkgroup the air named, else the
    frequency default (kHz, then kHz×10 + k); a row never overwrites it for being one of several.
    The air's talkgroup is kept as `talkgroup_ota`, and a new one within an open call still starts
-   a new call. A private call (DMR, NXDN) under the air's number is `unit_to_unit`: that number is a radio's.
+   a new call. A private call (P25, DMR, NXDN) under the air's number is `unit_to_unit`: that number is a radio's, and the
+   radio called answering (`Call::answered`) is the same call.
 7. A conventional call is the engine's `Call` (no site; its `voice` from the channel's mode, a
    DMR call on its slot from the start), and conventional reports through the engine's own
    `Event`s (`ConvOut::Event`), link control applied as for a trunked call
@@ -723,7 +724,8 @@ short key-up still settles.
   analog level. What has a gain of its own is its `loudness::Parts`: the whole call, or with `normalizeBy` "transmission"
   each transmission (`Recorded::tx`, which `trim` keeps in step with the saved audio, and where the system named another radio
   within one: `Held::talks`) and each tone pattern, as its kind says (`inband::pattern::Levelled`: a long tone alone, which may be a
-  whistle, no more than the speech around it; a lone beep as the speech). No tone counts in the speech's level. A transmission with
+  whistle, no more than the speech around it; a lone beep as the speech; either of its own when it's known to be somebody's,
+  one of the system's signals or named by the vocoder's tone frames: `inband::signal::known`). No tone counts in the speech's level. A transmission with
   nobody talking (`dsp::content::somebody_talking`, judged on the audio as received, so the cleaned copy is levelled
   alike) or too little speech has the gain of the call's speech. The gain moves between them over 10 ms, outside the tones and, of
   two transmissions, in the one with the higher gain;
@@ -968,7 +970,7 @@ radio that set the call up: it names a call's talker only while nothing else has
 |---|---|
 | `Grant` | `grant(m)` |
 | `Update` | `grant(m)` (because `new_call_from_update` is always true in the app) |
-| `UuVGrant`, `PhoneGrant` | `grant(m, unit-to-unit)` if `recordUnitToUnit` |
+| `UuVGrant`, `PhoneGrant` | `grant(m)` if `recordUnitToUnit` |
 | `UuVUpdate`, `PhoneUpdate` | `update(m)` if `recordUnitToUnit` |
 | `UuVGrant`, `PhoneGrant` otherwise | ends a call still holding the channel for another conversation (`reassigned`) |
 | `PatchAdd` | add to `Patches`; calls fold in patch members; a call skipped as unknown talkgroup is re-admitted |
@@ -977,8 +979,11 @@ radio that set the call up: it names a call's talker only while nothing else has
 
 `CallManager::handle` takes the site's system's `Policy` (its talkgroups, and whether it has
 keys) with each step, so a talkgroup file edited while recording reaches every site from one
-place. A call's identity is (talkgroup, frequency, its place on the channel: Phase 2 or not, the
-slot). `grant()` ignores `freq_hz == 0`; if a matching call exists it is refreshed
+place. A call's identity is (who it is to, frequency, its place on the channel: Phase 2 or not, the
+slot). Who it is to is a `Callee` (the plugin SDK's: `Group` or `Radio`, from `Call::callee`, `Message::callee`,
+`CallRecord::callee`; the page's `callee.ts`): groups and radios are numbered apart, so what matches, looks up or names a
+call goes by that, never by `talkgroup` alone. A radio called has no name from the talkgroup file, no patches and no place in
+the registry's talkgroups, in what's shared with the directory or in a `talkgroup` filter. `grant()` ignores `freq_hz == 0`; if a matching call exists it is refreshed
 (`last_update_s`, patches, encrypted/emergency latch, a new source unit). A talkgroup is only in
 one place at a time, so if it has no matching call but is already recording one on a different
 channel and still mid-transmission (last audio within `TRANSMISSION_GAP_S`), that call **follows
@@ -1665,7 +1670,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `priority` | u8 | |
 | `duplex`, `mode` | bool | |
 | `start_s`, `last_update_s`, `last_audio_s` | f64 | sample-clock times |
-| `sources` | `Vec<CallSource { src: u32, time_s: f64, flags: Flags, audio_pos, position }>` | units heard; `Flags { emergency, encrypted, duplex, packet, priority }` is what each one's transmission said of itself (the grant's service options, then link control's / Phase 2's voice channel user messages) |
+| `sources` | `Vec<CallSource { src: u32, time_s: f64, flags: Flags, audio_pos, position, signal, by_signal }>` | units heard; `Flags { emergency, encrypted, duplex, packet, priority }` is what each one's transmission said of itself (the grant's service options, then link control's / Phase 2's voice channel user messages); `signal` is the analog signalling its ID came in (MDC1200 …; none: the system's own), and `by_signal` that it named the radio first, not the system |
 | `talkgroup_info` | `Option<Talkgroup>` | from the talkgroup file |
 | `patched_talkgroups` | `Vec<u32>` | |
 | `ran`, `nac` | options | NXDN RAN; conventional P25 NAC |

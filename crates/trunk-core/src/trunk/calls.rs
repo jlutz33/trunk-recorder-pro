@@ -168,7 +168,7 @@ impl CallIds {
 }
 
 pub use trunk_recorder_plugin::{fates, CallEnd, CallLoss, NotRecorded, NotSaved};
-pub use trunk_recorder_plugin::TalkgroupFilter;
+pub use trunk_recorder_plugin::{Callee, TalkgroupFilter};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallSource {
@@ -333,6 +333,17 @@ pub struct Call {
 }
 
 impl Call {
+    /// Who it is to: what calls are matched and looked up by, never `talkgroup` alone.
+    pub fn callee(&self) -> Callee {
+        Callee::of(self.talkgroup, self.unit_to_unit)
+    }
+
+    /// Whether radio `from` talking to `to` is this private call the other way: the radio called, answering
+    /// one that talked on it.
+    pub fn answered(&self, from: u32, to: Callee) -> bool {
+        self.callee() == Callee::Radio(from) && to.radio().is_some_and(|r| self.sources.iter().any(|s| s.src == r))
+    }
+
     /// A call beginning at `start_s` on the air (`now_s` by the recorder's clock): talkgroup
     /// `talkgroup` (named `talkgroup_info`) of system `system` (site `site`; none: conventional),
     /// on `freq_hz` as `voice`; nothing else known yet, not recorded until it's admitted. The one
@@ -724,8 +735,7 @@ pub const NO_FREQUENCY_GRACE_S: f64 = 10.0;
 /// (no channel table for its band yet, or one the site never sends).
 #[derive(Clone, Debug)]
 struct Unresolved {
-    talkgroup: u32,
-    unit_to_unit: bool,
+    to: Callee,
     first_s: f64,
     heard_s: f64,
 }
@@ -758,7 +768,7 @@ pub struct CallManager {
     /// With `hold_repeats`: calls that went quiet lately (talkgroup,
     /// frequency, slot) and when they were last heard of: an update for one
     /// says how often the site repeats too, longer than it was held.
-    gone: Vec<(u32, u64, Voice, f64)>,
+    gone: Vec<(Callee, u64, Voice, f64)>,
     /// Channels calls moved off lately (call, frequency, slot, when), to
     /// tell a call moved back ([`BOUNCE_S`]).
     left: Vec<(CallId, u64, Voice, f64)>,
@@ -767,7 +777,7 @@ pub struct CallManager {
     /// Calls a message just said the voice of is encrypted, with news of them, for the owner to mark the
     /// transmission in their recordings. (Not [`Call::encrypted`]: that says some of the call was.)
     pub said_encrypted: Vec<CallId>,
-    bounce_told: std::collections::BTreeSet<(u32, bool)>,
+    bounce_told: std::collections::BTreeSet<Callee>,
 }
 
 /// Repeats this close are one grant heard twice (a burst), and this far apart
@@ -812,7 +822,7 @@ impl CallManager {
         }
         self.gone.retain(|g| now_s - g.3 < REPEAT_S.end);
         let live = self.calls.iter().find(|c| Self::matches(c, m)).map(|c| c.heard_s);
-        let gone = || self.gone.iter().find(|g| g.0 == m.talkgroup && g.1 == m.freq_hz && g.2.same_place(m.voice)).map(|g| g.3);
+        let gone = || self.gone.iter().find(|g| g.0 == m.callee() && g.1 == m.freq_hz && g.2.same_place(m.voice)).map(|g| g.3);
         let Some(heard_s) = live.or_else(gone) else { return };
         let dt = now_s - heard_s;
         if REPEAT_S.contains(&dt) {
@@ -828,14 +838,14 @@ impl CallManager {
     pub fn handle(&mut self, msgs: &[Message], now_s: f64, policy: Policy, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
         for m in msgs {
             match m.kind {
-                MessageType::Grant => self.grant(m, now_s, false, policy, host, ev),
-                MessageType::Update if self.cfg.new_call_from_update => self.grant(m, now_s, false, policy, host, ev),
+                MessageType::Grant => self.grant(m, now_s, policy, host, ev),
+                MessageType::Update if self.cfg.new_call_from_update => self.grant(m, now_s, policy, host, ev),
                 MessageType::Update => self.update(m, now_s, ev),
                 // Individual calls: unit-to-unit, and a radio's telephone call.
-                MessageType::UuVGrant | MessageType::PhoneGrant if self.cfg.record_unit_to_unit => self.grant(m, now_s, true, policy, host, ev),
+                MessageType::UuVGrant | MessageType::PhoneGrant if self.cfg.record_unit_to_unit => self.grant(m, now_s, policy, host, ev),
                 MessageType::UuVUpdate | MessageType::PhoneUpdate if self.cfg.record_unit_to_unit => self.update(m, now_s, ev),
                 // Not recorded: its channel is no longer that of a call still holding it, all the same.
-                MessageType::UuVGrant | MessageType::PhoneGrant if m.freq_hz != 0 => self.reassigned(m.freq_hz, m.voice, m.talkgroup, host, ev),
+                MessageType::UuVGrant | MessageType::PhoneGrant if m.freq_hz != 0 => self.reassigned(m.freq_hz, m.voice, m.callee(), host, ev),
                 MessageType::PatchAdd => {
                     if let Some(p) = m.patch {
                         if self.patches.add(&p, m.time_s) {
@@ -843,7 +853,7 @@ impl CallManager {
                             // grant can come first (WMATA's does): one skipped
                             // as unknown gets another look.
                             for c in self.calls.iter_mut() {
-                                if c.note_patch(self.patches.members_of(c.talkgroup)) {
+                                if c.note_patch(self.patches.of(c.callee())) {
                                     if c.reason == Some(NotRecorded::UnknownTg) {
                                         Self::admit(c, &self.cfg, policy, host);
                                     }
@@ -984,7 +994,7 @@ impl CallManager {
             let c = &self.calls[i];
             if self.cfg.quiet_held(c, now_s, self.held_s()) {
                 if self.hold_repeats {
-                    self.gone.push((c.talkgroup, c.freq_hz, c.voice, c.heard_s));
+                    self.gone.push((c.callee(), c.freq_hz, c.voice, c.heard_s));
                 }
                 Self::close(self.calls.remove(i), CallEnd::Timeout, host, ev);
             } else if self.cfg.too_long(c, now_s) {
@@ -999,11 +1009,11 @@ impl CallManager {
 
     /// A grant (or update) whose channel can't be turned into a frequency:
     /// its call, new or going on. `create`: a grant (an update only refreshes).
-    fn unresolved(&mut self, m: &Message, now_s: f64, unit_to_unit: bool, create: bool) {
-        if let Some(u) = self.unresolved.iter_mut().find(|u| u.talkgroup == m.talkgroup && u.unit_to_unit == unit_to_unit) {
+    fn unresolved(&mut self, m: &Message, now_s: f64, create: bool) {
+        if let Some(u) = self.unresolved.iter_mut().find(|u| u.to == m.callee()) {
             u.heard_s = now_s;
         } else if create {
-            self.unresolved.push(Unresolved { talkgroup: m.talkgroup, unit_to_unit, first_s: now_s, heard_s: now_s });
+            self.unresolved.push(Unresolved { to: m.callee(), first_s: now_s, heard_s: now_s });
         }
     }
 
@@ -1109,30 +1119,33 @@ impl CallManager {
         ev.push(if c.untold { CallEvent::Discard(c) } else { CallEvent::End(c) });
     }
 
-    /// Whether talkgroup `tg` is call `c`'s conversation: its own, or one
-    /// patched with it (a supergroup and the talkgroups patched into it).
-    fn one_conversation(&self, c: &Call, tg: u32) -> bool {
-        c.talkgroup == tg || c.patched_talkgroups.contains(&tg) || self.patches.members_of(tg).contains(&c.talkgroup)
+    /// Whether a call to `to` is call `c`'s conversation: to the same group or radio, or to
+    /// a group patched with it (a supergroup and the talkgroups patched into it).
+    fn one_conversation(&self, c: &Call, to: Callee) -> bool {
+        let patched = |tg, with: u32| c.patched_talkgroups.contains(&tg) || self.patches.members_of(tg).contains(&with);
+        c.callee() == to || to.group().zip(c.callee().group()).is_some_and(|(tg, with)| patched(tg, with))
     }
 
-    /// The site gave `freq_hz` (`voice`'s place on it) to talkgroup `tg`:
+    /// The site gave `freq_hz` (`voice`'s place on it) to a call to `to`:
     /// calls still holding that air for another conversation (quiet, waiting
-    /// out their timeout) are over, or `tg`'s voice, cipher and talkers would
+    /// out their timeout) are over, or its voice, cipher and talkers would
     /// be taken for theirs when its own call isn't recorded or followed
     /// (Trunk Recorder ends them too).
-    fn reassigned(&mut self, freq_hz: u64, voice: Voice, tg: u32, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+    fn reassigned(&mut self, freq_hz: u64, voice: Voice, to: Callee, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
         let mut i = self.calls.len();
         while i > 0 {
             i -= 1;
             let c = &self.calls[i];
-            if c.freq_hz == freq_hz && c.voice.shares_channel(voice) && !self.one_conversation(c, tg) {
+            if c.freq_hz == freq_hz && c.voice.shares_channel(voice) && !self.one_conversation(c, to) {
                 Self::close(self.calls.remove(i), CallEnd::Reassigned, host, ev);
             }
         }
     }
 
+    /// Whether `m` is of call `c`: to the same group or radio, in the same place. (A release says only the number.)
     fn matches(c: &Call, m: &Message) -> bool {
-        (c.talkgroup == m.talkgroup || Self::answered(c, m)) && c.freq_hz == m.freq_hz && c.voice.same_place(m.voice)
+        let same = if m.kind == MessageType::Release { c.talkgroup == m.talkgroup } else { c.callee() == m.callee() };
+        (same || Self::answered(c, m)) && c.freq_hz == m.freq_hz && c.voice.same_place(m.voice)
     }
 
     /// `m` is unit-to-unit call `c` the other way: the unit called (its
@@ -1140,10 +1153,8 @@ impl CallManager {
     /// unit is source and target (TIA-102.AABD-B §3.5.1, Table 3-1); so is its
     /// release (TETRA's names the call's latest direction).
     fn answered(c: &Call, m: &Message) -> bool {
-        c.unit_to_unit
-            && matches!(m.kind, MessageType::UuVGrant | MessageType::UuVUpdate | MessageType::Release)
-            && m.source == c.talkgroup as i64
-            && c.sources.iter().any(|s| s.src == m.talkgroup)
+        matches!(m.kind, MessageType::UuVGrant | MessageType::UuVUpdate | MessageType::Release)
+            && u32::try_from(m.source).is_ok_and(|from| c.answered(from, Callee::Radio(m.talkgroup)))
     }
 
     /// `m` is a late entry grant ([`Message::late_entry`]) for a call whose talkers are known better: one
@@ -1156,7 +1167,7 @@ impl CallManager {
         c.last_update_s = m.time_s;
         c.heard_s = now_s;
         c.marker = m.marker.or(c.marker);
-        let mut changed = c.note_patch(patches.members_of(c.talkgroup));
+        let mut changed = c.note_patch(patches.of(c.callee()));
         changed |= c.latch(Flags::of(m));
         if m.source > 0 && !Self::stale_talker(c, m) {
             changed |= Self::note_source(c, Some(m.source as u32), m.time_s, Flags::of(m));
@@ -1166,8 +1177,7 @@ impl CallManager {
 
     fn update(&mut self, m: &Message, now_s: f64, ev: &mut Vec<CallEvent>) {
         if m.freq_hz == 0 {
-            let uu = matches!(m.kind, MessageType::UuVUpdate | MessageType::PhoneUpdate);
-            self.unresolved(m, now_s, uu, false);
+            self.unresolved(m, now_s, false);
             return;
         }
         self.heard_again(m, now_s);
@@ -1179,16 +1189,17 @@ impl CallManager {
         }
     }
 
-    fn grant(&mut self, m: &Message, now_s: f64, unit_to_unit: bool, p: Policy, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
+    fn grant(&mut self, m: &Message, now_s: f64, p: Policy, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
         self.first_grant_s.get_or_insert(now_s);
+        let to = m.callee();
         if m.freq_hz == 0 {
             // Channel not resolvable (no IDEN for its band yet): counted as
             // missed if it never is ([`Self::end_unresolved`]).
-            self.unresolved(m, now_s, unit_to_unit, true);
+            self.unresolved(m, now_s, true);
             return;
         }
         // Resolved now: not missed after all (it becomes a call below).
-        self.unresolved.retain(|u| !(u.talkgroup == m.talkgroup && u.unit_to_unit == unit_to_unit));
+        self.unresolved.retain(|u| u.to != to);
         self.heard_again(m, now_s);
         if let Some(c) = self.calls.iter_mut().find(|c| Self::matches(c, m)) {
             if Self::refresh(c, m, now_s, &self.patches) {
@@ -1197,8 +1208,9 @@ impl CallManager {
             }
             return;
         }
-        self.reassigned(m.freq_hz, m.voice, m.talkgroup, host, ev);
-        let tg = p.talkgroups.get(&m.talkgroup).cloned();
+        self.reassigned(m.freq_hz, m.voice, m.callee(), host, ev);
+        // (A radio called isn't named, encrypted or ignored as the talkgroup of its number is.)
+        let tg = to.group().and_then(|tg| p.talkgroups.get(&tg)).cloned();
         // The control channel says (SmartNet), or the talkgroup file does (TR's mode
         // "A": a Phase 1 grant is of analog voice; a two-slot grant keeps its slot).
         let voice = match m.voice {
@@ -1225,7 +1237,7 @@ impl CallManager {
         if let Some(i) = self.calls.iter().position(|c| {
             let setting_up = c.last_audio_s - c.channel_s <= MOVE_SETUP_S;
             let talker = m.source == 0 || Self::stale_talker(c, m) || c.sources.last().is_none_or(|s| s.src == m.source as u32);
-            c.talkgroup == m.talkgroup && c.unit_to_unit == unit_to_unit && c.recording && !c.untold && now_s - c.last_audio_s <= super::record::TRANSMISSION_GAP_S && setting_up && talker
+            c.callee() == to && c.recording && !c.untold && now_s - c.last_audio_s <= super::record::TRANSMISSION_GAP_S && setting_up && talker
         }) {
             let was = self.calls[i].clone();
             let mut moved = Call { freq_hz: m.freq_hz, voice, channel_s: now_s, ..was.clone() };
@@ -1246,13 +1258,13 @@ impl CallManager {
             }
         }
         let mut c = Call {
-            unit_to_unit,
+            unit_to_unit: to.radio().is_some(),
             emergency: m.emergency,
             priority: m.priority,
             duplex: m.duplex,
             mode: m.mode,
             sources: if m.source > 0 { vec![CallSource { src: m.source as u32, time_s: m.time_s, audio_pos: None, flags: Flags::of(m), position: None, signal: None, by_signal: false }] } else { vec![] },
-            patched_talkgroups: self.patches.members_of(m.talkgroup),
+            patched_talkgroups: self.patches.of(to),
             ran: m.ran,
             marker: m.marker,
             ..Call::begin(self.ids.next(), self.system, Some(self.site), m.talkgroup, tg, m.freq_hz, voice, m.time_s, now_s)
@@ -1270,7 +1282,7 @@ impl CallManager {
         self.left.retain(|l| now_s - l.3 <= BOUNCE_S);
         let back = self.left.iter().find(|l| l.0 == was.id && l.1 == moved.freq_hz && l.2.same_place(moved.voice));
         if let Some(&(_, _, _, at_s)) = back {
-            if self.bounce_told.insert((was.talkgroup, was.unit_to_unit)) {
+            if self.bounce_told.insert(was.callee()) {
                 self.bounced.push(Bounce { talkgroup: was.talkgroup, from_hz: was.freq_hz, to_hz: moved.freq_hz, to: moved.voice, after_s: now_s - at_s, kind });
             }
         }
@@ -1293,7 +1305,7 @@ impl CallManager {
     pub fn voice_named(&mut self, id: CallId, group: u32, host: &mut dyn RecorderHost, ev: &mut Vec<CallEvent>) {
         let Some(c) = self.calls.iter().find(|c| c.id == id && !c.unit_to_unit) else { return };
         let (freq_hz, voice) = (c.freq_hz, c.voice);
-        self.reassigned(freq_hz, voice, group, host, ev);
+        self.reassigned(freq_hz, voice, Callee::Group(group), host, ev);
     }
 
     /// Call `id`'s slot carries voice under another usage marker than its own (TETRA) now: the site
@@ -1837,6 +1849,33 @@ mod tests {
         assert_eq!(m.calls.len(), 1, "the stale call ended, not left to time out");
         assert_ne!(m.calls[0].id, id, "a new call");
         assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.id == id && a.end == Some(CallEnd::Moved) && b.talkgroup == 3017), "{ev:?}");
+    }
+
+    /// Groups and radios are numbered apart: a private call to radio 101 on the channel talkgroup 101's call
+    /// still holds ends it, is not named as it, nor encrypted or patched with what it is, and the group's
+    /// next call ends the private one.
+    #[test]
+    fn a_private_call_isnt_the_talkgroup_of_its_number() {
+        let mut m = manager();
+        m.tgs.entry(101).and_modify(|t| t.mode = "DE".into());
+        m.can_decrypt = true;
+        let mut ev = Vec::new();
+        m.handle(&[patch(0.0, 65001, [101, 102, 103]), msg(MessageType::Grant, 0.0, 101)], &mut Host, &mut ev);
+        ev.clear();
+        m.handle(&[msg(MessageType::UuVGrant, 1.0, 101)], &mut Host, &mut ev);
+        let [CallEvent::End(a), CallEvent::Start(b)] = &ev[..] else { panic!("{ev:?}") };
+        assert_eq!((a.callee(), a.end, b.callee()), (Callee::Group(101), Some(CallEnd::Reassigned), Callee::Radio(101)));
+        assert_eq!((a.encrypted, a.patched_talkgroups.len() > 1), (true, true));
+        assert_eq!((b.talkgroup_info.is_none(), b.encrypted, &b.patched_talkgroups[..]), (true, false, &[][..]));
+        ev.clear();
+        m.handle(&[patch(1.5, 65001, [101, 102, 104]), msg(MessageType::UuVUpdate, 1.5, 101)], &mut Host, &mut ev);
+        assert!(ev.iter().all(|e| matches!(e, CallEvent::Update(c) if c.unit_to_unit && c.patched_talkgroups.is_empty())), "{ev:?}");
+        ev.clear();
+        m.handle(&[msg(MessageType::Grant, 2.0, 101)], &mut Host, &mut ev);
+        assert!(matches!(&ev[..], [CallEvent::End(a), CallEvent::Start(b)] if a.callee() == Callee::Radio(101) && b.callee() == Callee::Group(101)), "{ev:?}");
+        // A release says only the number.
+        m.handle(&[msg(MessageType::UuVGrant, 3.0, 101), msg(MessageType::Release, 3.5, 101)], &mut Host, &mut ev);
+        assert!(m.calls.is_empty());
     }
 
     #[test]

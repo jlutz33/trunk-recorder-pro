@@ -58,7 +58,7 @@
 use std::sync::Arc;
 
 
-use super::calls::{Call, CallConfig, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
+use super::calls::{Call, CallConfig, Callee, CallEnd, CallEvent, CallIds, CallManager, CallSource, CarriesOn, Flags, Policy, Voice};
 use super::engine::{Event, LiveAudio, Pins, SourceConfig, SystemConfig, Tuning};
 use super::record::RecordedOn;
 use super::recorded::Recorded;
@@ -75,7 +75,7 @@ use crate::dsp::am;
 use crate::dsp::content;
 use crate::dsp::fm::{self, ChannelFilter};
 use crate::dsp::inband::pattern::PatternKind;
-use crate::dsp::inband::signal::matching;
+use crate::dsp::inband::signal::known;
 use crate::dsp::inband::subaudible::{Tone, ToneDetector};
 use crate::dsp::audio_in::Stereo;
 use crate::dsp::{AnalogTuning, Front, HeadId, NoiseFloor, Samples};
@@ -655,9 +655,8 @@ struct Heard {
     positions: Vec<Position>,
     /// Air time of the first voice frame, and the end of the last (digital).
     air: Option<(f64, f64)>,
-    /// The talkgroup the air named, or (`unit_to_unit`) the radio called.
-    tg: Option<u32>,
-    unit_to_unit: bool,
+    /// Who the air said it is to: a talkgroup, or the radio called.
+    to: Option<Callee>,
     color_code: Option<u8>,
     /// NXDN: the RAN its SACCH carried.
     ran: Option<u8>,
@@ -771,7 +770,7 @@ impl Open {
             let call = live[slot as usize & 1].as_ref().map(|l| &l.call);
             OnAir {
                 call_id: call.map(|c| c.id),
-                talkgroup: call.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).talkgroup),
+                talkgroup: call.map(|c| c.talkgroup).or_else(|| voice.air(slot & 1).to.map(Callee::number)),
                 unit: call.and_then(|c| c.talker()).map(|s| s.src).filter(|&u| u != 0),
                 voice_mode: voice.resolved().and_then(VoiceKind::mode),
             }
@@ -1411,7 +1410,7 @@ impl Conventional {
         }
         for (slot, h) in heard.iter_mut().enumerate() {
             let a = o.voice.air(slot as u8);
-            (h.air, h.tg, h.unit_to_unit, h.nac, h.color_code, h.ran) = (a.air, a.talkgroup, a.unit_to_unit, a.nac, a.color_code, a.ran);
+            (h.air, h.to, h.nac, h.color_code, h.ran) = (a.air, a.to, a.nac, a.color_code, a.ran);
             // A run with nothing but the cipher is dropped (no voice, no
             // link control): keep the cipher for the voice after it.
             let ahead = &mut o.cipher_ahead[slot];
@@ -1509,10 +1508,12 @@ impl Conventional {
         if h.is_empty() {
             return None;
         }
+        // (A row's `tg` is the number the air gives, whichever it is of: a radio's calls can be a row's own.)
+        let tg = h.to.map(Callee::number);
         let best = rows
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.access.is_none_or(|a| a.admits(h.nac, slot, h.color_code, h.tg, h.ran)))
+            .filter(|(_, r)| r.access.is_none_or(|a| a.admits(h.nac, slot, h.color_code, tg, h.ran)))
             .max_by_key(|(i, r)| (r.access.map_or(0, Access::fields), std::cmp::Reverse(*i)));
         match best {
             // Only voice counts as a transmission lost (as only calls with audio are kept).
@@ -1522,9 +1523,9 @@ impl Conventional {
             }
             None => {
                 let code = match rows[0].mode {
-                    ConvMode::P25 => Access::P25 { nac: h.nac, tg: h.tg }.to_string(),
-                    ConvMode::Nxdn(_) => Access::Nxdn { ran: h.ran.filter(|&r| r != 0), tg: h.tg }.to_string(),
-                    _ => Access::Dmr { cc: h.color_code, slot: Some(slot as u8 + 1), tg: h.tg }.to_string(),
+                    ConvMode::P25 => Access::P25 { nac: h.nac, tg }.to_string(),
+                    ConvMode::Nxdn(_) => Access::Nxdn { ran: h.ran.filter(|&r| r != 0), tg }.to_string(),
+                    _ => Access::Dmr { cc: h.color_code, slot: Some(slot as u8 + 1), tg }.to_string(),
                 };
                 *h = Heard::default();
                 Some(code)
@@ -1605,10 +1606,9 @@ impl Conventional {
         // The talkgroup: the row's, else the air's, else the row's default.
         let r = h.row.unwrap_or(0);
         let row = &ch.rows[r];
-        let air_tg = h.tg;
-        let tg = row.talkgroup.or(air_tg).unwrap_or(row.default_talkgroup);
-        // Its number is a radio's: a private call no row files under a talkgroup.
-        let unit_to_unit = h.unit_to_unit && air_tg.is_some() && row.talkgroup.is_none();
+        // (A private call is to the radio called, unless the row files it under a talkgroup.)
+        let air_tg = h.to.map(Callee::number);
+        let to = row.talkgroup.map(Callee::Group).or(h.to).unwrap_or(Callee::Group(row.default_talkgroup));
         let dur = h.audio.len() as f64 / fm::AUDIO_RATE;
         // When what's heard began: on the air, or (analog) its audio's length ago.
         // (Analog audio comes out its squelch gate's line late: [`VoiceDecoder::delay_s`].)
@@ -1617,7 +1617,7 @@ impl Conventional {
         // whether it is another transmission's, is that voice's to say. (With no key there's none: link control says.)
         let waits = h.audio.is_empty() && !rules.calls.conversation && o.live[slot].as_ref().is_some_and(|l| l.call.encrypted && !l.rec.audio.is_empty());
         if let Some(l) = o.live[slot].as_mut() {
-            // A different talkgroup on the air (or a radio of its number), or another row's
+            // A different talkgroup on the air (or a radio of its number; not the radio called, answering), or another row's
             // transmission, is a new call (digital traffic that hasn't named
             // its talkgroup yet stays with the call it follows); the first
             // talkgroup named just labels the call it arrived in. One that ran
@@ -1625,7 +1625,8 @@ impl Conventional {
             // transmission, carries on in a new call: the same talkgroup, its
             // talker with it, as a trunked call does.
             let ota = l.call.talkgroup_ota;
-            let new_tg = ota.is_some() && air_tg.is_some_and(|t| Some(t) != ota || unit_to_unit != l.call.unit_to_unit);
+            let answered = h.infos.iter().filter_map(|i| i.0).next_back().or(l.call.talker().map(|s| s.src)).is_some_and(|from| l.call.answered(from, to));
+            let new_tg = ota.is_some() && !answered && air_tg.is_some_and(|t| Some(t) != ota || to.radio().is_some() != l.call.unit_to_unit);
             let new_row = l.row != r && (mode.analog() || air_tg.is_some());
             let carry_on: Option<(Vec<CallSource>, CarriesOn)> = if rules.calls.too_long(&l.call, now_s) {
                 let talking = l.call.talker().map(|s| CallSource { time_s: now_s, ..s.clone() });
@@ -1655,11 +1656,10 @@ impl Conventional {
                     o.live[slot] = Some(n);
                 }
             } else if air_tg.is_some() && ota.is_none() {
-                let info = Self::names(row, tg, rules.policy.talkgroups);
+                let info = Self::names(row, to, rules.policy.talkgroups);
                 l.call.talkgroup_ota = air_tg;
-                l.call.unit_to_unit = unit_to_unit;
-                if l.call.talkgroup != tg {
-                    l.call.talkgroup = tg;
+                if l.call.callee() != to {
+                    (l.call.talkgroup, l.call.unit_to_unit) = (to.number(), to.radio().is_some());
                     l.call.encrypted |= info.as_ref().is_some_and(|t| t.encrypted_mode());
                     l.call.talkgroup_info = info;
                     // Gated again as the talkgroup it turned out to be (as a trunked call
@@ -1671,10 +1671,10 @@ impl Conventional {
             }
         }
         if o.live[slot].is_none() {
-            let talkgroup_info = Self::names(row, tg, rules.policy.talkgroups);
+            let talkgroup_info = Self::names(row, to, rules.policy.talkgroups);
             let mut call = Call {
                 talkgroup_ota: air_tg,
-                unit_to_unit,
+                unit_to_unit: to.radio().is_some(),
                 last_update_s: now_s,
                 last_audio_s: now_s,
                 ran: h.ran,
@@ -1684,7 +1684,7 @@ impl Conventional {
                     _ => None,
                 },
                 denoise_db: row.denoise_db,
-                ..Call::begin(ids.next(), ch.system as u16, None, tg, talkgroup_info, ch.freq_hz.round() as u64, voice, from_s, now_s)
+                ..Call::begin(ids.next(), ch.system as u16, None, to.number(), talkgroup_info, ch.freq_hz.round() as u64, voice, from_s, now_s)
             };
             // Recorded as a trunked call is: not an ignored talkgroup, nor (asked so) an unknown or encrypted one.
             CallManager::admit(&mut call, rules.calls, rules.policy, &mut Channel);
@@ -1751,13 +1751,13 @@ impl Conventional {
         }
     }
 
-    /// The call's names: the row's, if it has any (filed under `tg`, over
-    /// the talkgroup file's row for it: [`Talkgroup::named_by_row`]); else
-    /// the system's talkgroup file's for `tg`.
-    fn names(row: &ConvChannel, tg: u32, talkgroups: &Talkgroups) -> Option<Talkgroup> {
-        let file = talkgroups.get(&tg);
+    /// The names of a call to `to`: the row's, if it has any (over the talkgroup
+    /// file's row for it: [`Talkgroup::named_by_row`]); else the system's
+    /// talkgroup file's, which has none for a radio called.
+    fn names(row: &ConvChannel, to: Callee, talkgroups: &Talkgroups) -> Option<Talkgroup> {
+        let file = to.group().and_then(|tg| talkgroups.get(&tg));
         match &row.info {
-            Some(r) => Some(Talkgroup::named_by_row(r, tg, file)),
+            Some(r) => Some(Talkgroup::named_by_row(r, to.number(), file)),
             None => file.cloned(),
         }
     }
@@ -1787,7 +1787,7 @@ impl Conventional {
         let signalled = l.call.talker().is_some()
             || l.rec.inband.patterns().iter().any(|p| match p.kind {
                 PatternKind::Long if fm => true,
-                PatternKind::Long | PatternKind::Beep => matching(&rules.sys.signals, p, l.call.talkgroup).next().is_some(),
+                PatternKind::Long | PatternKind::Beep => known(&rules.sys.signals, p, l.call.callee()),
                 _ => true,
             });
         l.rec.steady = l.call.voice.analog().then(|| content::Content::of(&l.rec.audio)).flatten().map(|c| c.steady() && !signalled);
@@ -2066,6 +2066,24 @@ mod tests {
                 assert_eq!(ms, kept * 1440, "ninth octet {ninth:#x}");
             }
         }
+    }
+
+    /// A P25 private call is to the radio its link control names, and the answer is part of it; a group's
+    /// call of the same number is another.
+    #[test]
+    fn a_p25_private_call_says_so() {
+        use crate::p25::synth::{imbe, Tx};
+        let tx = |source| Tx { nac: 0x293, talkgroup: 716, source, cipher: None, voice: (0..36).map(imbe).collect() };
+        let quiet = vec![vec![0u8; 3840]];
+        let calls = |sent: &[&Vec<Vec<u8>>]| {
+            let frames: Vec<Vec<u8>> = sent.iter().flat_map(|f| [*f, &quiet]).flatten().cloned().collect();
+            let done = p25_heard(240_000.0, 30_000.0, &frames, None).into_iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.record) } else { None });
+            done.map(|r| (r.callee(), r.src_list.iter().map(|s| s.src).collect::<Vec<_>>())).collect::<Vec<_>>()
+        };
+        let (ask, answer, other, group) = (tx(42).frames_to(716), tx(716).frames_to(42), tx(43).frames_to(716), tx(42).frames());
+        assert_eq!(calls(&[&ask, &answer, &ask]), [(Callee::Radio(716), vec![42, 716, 42])]);
+        assert_eq!(calls(&[&group, &ask]), [(Callee::Group(716), vec![42]), (Callee::Radio(716), vec![42])]);
+        assert_eq!(calls(&[&answer, &other]), [(Callee::Radio(42), vec![716]), (Callee::Radio(716), vec![43])]);
     }
 
     /// NXDN alike: the clear answer to an encrypted transmission is kept.

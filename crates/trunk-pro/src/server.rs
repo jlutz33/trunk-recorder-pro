@@ -1621,8 +1621,8 @@ async fn session(ctx: Arc<Ctx>, mut socket: WebSocket, caller: Caller, deflate: 
                         }
                         Out::Topic { topic, text } if subs.topics.contains(topic) => wire(text, deflate),
                         Out::Topic { .. } => continue,
-                        Out::Audio { system, tg, frame, opus, voice } => match &listen {
-                            Some(l) if l.wants(*system, *tg) => {
+                        Out::Audio { system, to, frame, opus, voice } => match &listen {
+                            Some(l) if l.wants(*system, *to) => {
                                 if let (Some(_), Some(v)) = (&l.voice, voice)
                                     && !send(&mut socket, wire(v, deflate)).await
                                 {
@@ -1901,7 +1901,7 @@ async fn plugins_list(ctx: &Arc<Ctx>) -> ToClient {
 }
 
 /// What live audio a connection asked for: calls matching any of its filters (a system's, by its
-/// id, whichever of its sites a call plays from, and / or a talkgroup's), or everything.
+/// id, whichever of its sites a call plays from, and / or a talkgroup's or a radio called's), or everything.
 struct Listen {
     filters: Vec<ListenFilter>,
     /// The audio: PCM (type 2), or Opus (type 3) with `opus`.
@@ -1915,8 +1915,8 @@ struct Listen {
 }
 
 impl Listen {
-    fn wants(&self, system: SystemId, tg: u32) -> bool {
-        ListenFilter::wanted(&self.filters, system, tg)
+    fn wants(&self, system: SystemId, to: trunk_core::trunk::Callee) -> bool {
+        ListenFilter::wanted(&self.filters, system, to)
     }
 
     /// What to send this connection of a chunk it wants: `frame` (PCM), or `opus` (as [`Out::Audio`] has it)
@@ -3035,11 +3035,12 @@ mod tests {
             .expect("the notice came");
             (ws, frames)
         };
+        use trunk_core::trunk::Callee::Group;
         const DCFD: SystemId = SystemId(3);
         let samples = vec![0.1f32; 400];
         let publish = |tg: u32, opus: Option<Vec<u8>>| {
-            let a = trunk_core::trunk::LiveAudio { call_id: 9, system: 1, talkgroup: tg, unit: 0, samples: samples.clone(), frames: Vec::new(), decrypted: false };
-            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Audio { system: DCFD, tg, frame: trunk_app::session::audio_frame(&a), opus, voice: None }));
+            let a = trunk_core::trunk::LiveAudio { call_id: 9, system: 1, talkgroup: tg, unit_to_unit: false, unit: 0, samples: samples.clone(), frames: Vec::new(), decrypted: false };
+            let _ = ctx.hub.send(std::sync::Arc::new(crate::runtime::Out::Audio { system: DCFD, to: a.callee(), frame: trunk_app::session::audio_frame(&a), opus, voice: None }));
         };
         let notice = |m: &str| crate::runtime::publish(&ctx.hub, trunk_app::protocol::ToClient::notice(m.to_string()));
 
@@ -3050,7 +3051,7 @@ mod tests {
         assert!(ctx.opus.wanted());
 
         // Encoded: Opus (two whole packets of 400 samples) for the one that asked, PCM for the other, nothing for the third.
-        publish(101, ctx.opus.frame(1, DCFD, 9, 101, &samples));
+        publish(101, ctx.opus.frame(1, DCFD, 9, Group(101), &samples));
         notice("one");
         let ((a, fa), (b, fb), (c, fc)) = (frames_until(a, "one").await, frames_until(b, "one").await, frames_until(c, "one").await);
         assert_eq!(fa.len(), 1);
@@ -3073,7 +3074,7 @@ mod tests {
         assert!(fa.is_empty());
         assert_eq!((fb.len(), fb[0][0]), (1, 2));
         // (A talkgroup its filters don't name, and no one wants as Opus: not encoded.)
-        let opus = ctx.opus.frame(1, DCFD, 9, 205, &samples);
+        let opus = ctx.opus.frame(1, DCFD, 9, Group(205), &samples);
         assert!(opus.is_none());
         publish(205, opus);
         notice("four");
@@ -4621,21 +4622,22 @@ mod tests {
     /// Live audio is asked for by a system's id.
     #[test]
     fn listening_by_system_id() {
-        let one = |system: Option<u32>, talkgroup| Listen { filters: vec![ListenFilter { system: system.map(SystemId), talkgroup }], audio: true, voice: None, opus: None };
+        use trunk_core::trunk::Callee::Group;
+        let one = |system: Option<u32>, talkgroup| Listen { filters: vec![ListenFilter { system: system.map(SystemId), talkgroup, unit_to_unit: false }], audio: true, voice: None, opus: None };
         let l = one(Some(3), None);
-        assert!(l.wants(SystemId(3), 101) && !l.wants(SystemId(5), 101));
+        assert!(l.wants(SystemId(3), Group(101)) && !l.wants(SystemId(5), Group(101)));
         let l = one(Some(5), Some(101));
-        assert!(l.wants(SystemId(5), 101) && !l.wants(SystemId(5), 102) && !l.wants(SystemId(3), 101));
-        assert!(one(None, None).wants(SystemId(8), 7));
-        assert!(Listen { filters: Vec::new(), audio: true, voice: None, opus: None }.wants(SystemId(8), 7), "no filters: every call");
+        assert!(l.wants(SystemId(5), Group(101)) && !l.wants(SystemId(5), Group(102)) && !l.wants(SystemId(3), Group(101)));
+        assert!(one(None, None).wants(SystemId(8), Group(7)));
+        assert!(Listen { filters: Vec::new(), audio: true, voice: None, opus: None }.wants(SystemId(8), Group(7)), "no filters: every call");
     }
 
     /// Several at once: a call is wanted when any filter matches.
     #[test]
     fn listening_to_several() {
-        let f = |system, talkgroup| ListenFilter { system: Some(SystemId(system)), talkgroup };
+        let f = |system, talkgroup| ListenFilter { system: Some(SystemId(system)), talkgroup, unit_to_unit: false };
         let l = Listen { filters: vec![f(3, Some(101)), f(3, Some(205)), f(5, None)], audio: true, voice: None, opus: None };
-        let wants = |system, tg| l.wants(SystemId(system), tg);
+        let wants = |system, tg| l.wants(SystemId(system), trunk_core::trunk::Callee::Group(tg));
         assert!(wants(3, 101) && wants(3, 205) && wants(5, 1) && wants(5, 2));
         assert!(!wants(3, 102) && !wants(8, 101));
     }

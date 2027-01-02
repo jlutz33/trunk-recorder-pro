@@ -8,6 +8,7 @@ import { useState } from "react";
 import { autoTuneOn, formatGain, formatMhz, SOURCE_KINDS, sourceIndex, sourceTitle, systemColor, usableHalfWidth } from "../config.ts";
 import { can, mayEdit, releaseRadio, setView, tuneGain, tuneStop, useApp, useTopic, web, type AppState } from "../controller.ts";
 import { BackBar, Card, Choice, Fig, Figs, Hint, Info, LiveSpark, Meter, Stat, TimeSeries, useWidth, levelOf, type Line } from "../charts.tsx";
+import { calleeOf, calleeText } from "../callee.ts";
 import { compact, dur, num, signed } from "../fmt.ts";
 import type { ChannelSnapshot, GainSetting, Source, SourceStatus, StatsRange } from "../protocol.ts";
 import { lossKinds } from "../rules.ts";
@@ -320,7 +321,7 @@ function BandRow({ s, label, sources, ccs, conv, calls }: {
       ))}
       {calls.map((c) => (
         <line key={`c${c.id}`} x1={x(c.freqHz)} x2={x(c.freqHz)} y1={22} y2={58} className={`band-call ${c.state}`} vectorEffect="non-scaling-stroke">
-          <title>{`${c.systemName} TG ${c.alphaTag || c.talkgroup} · ${formatMhz(c.freqHz)} MHz · ${c.state}`}</title>
+          <title>{`${c.systemName} ${c.alphaTag ? `TG ${c.alphaTag}` : calleeText(calleeOf(c))} · ${formatMhz(c.freqHz)} MHz · ${c.state}`}</title>
         </line>
       ))}
       {ccs.map((c) => (

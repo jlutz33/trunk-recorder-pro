@@ -794,13 +794,15 @@ impl Registry {
             }
             u.tx += 1;
             u.tx_secs += turn;
-            match u.tgs.iter_mut().find(|(g, _)| *g == c.talkgroup) {
+            // (A private call is counted, and who it was with is in the pairs: it's on no talkgroup.)
+            let Some(tg) = c.callee().group() else { continue };
+            match u.tgs.iter_mut().find(|(g, _)| *g == tg) {
                 Some((_, n)) => *n += 1,
-                None => u.tgs.push((c.talkgroup, 1)),
+                None => u.tgs.push((tg, 1)),
             }
             u.tgs.sort_by_key(|x| std::cmp::Reverse(x.1));
             u.tgs.truncate(TOP_TGS);
-            u.recent.push_back((at, c.talkgroup, turn));
+            u.recent.push_back((at, tg, turn));
             while u.recent.len() > MAX_RECENT_TX {
                 u.recent.pop_front();
             }
@@ -808,9 +810,8 @@ impl Registry {
         for w in srcs.windows(2) {
             s.pair(w[0].src, w[1].src, t);
         }
-        if c.unit_to_unit && srcs.len() == 1 {
-            // A private call: the talkgroup field is the radio called.
-            s.pair(srcs[0].src, c.talkgroup, t);
+        if let (Some(called), [one]) = (c.callee().radio(), &srcs[..]) {
+            s.pair(one.src, called, t);
         }
         s.evict();
         firsts
@@ -1562,6 +1563,25 @@ mod tests {
         let row = |tg: u32| list["rows"].as_array().unwrap().iter().find(|x| x["tg"] == tg).unwrap().clone();
         assert_eq!((row(100)["site"].clone(), row(100)["siteCount"].clone()), (json!(null), json!(2)), "level: no site named, both counted");
         assert_eq!(row(102)["site"], "West");
+    }
+
+    /// A private call is its two radios', not the talkgroup's that has the called radio's number: not among
+    /// what its talker talks on, lately or at all, nor its talker among the talkgroup's.
+    #[test]
+    fn a_private_call_is_on_no_talkgroup() {
+        let mut r = Registry::default();
+        let (d, t0) = (sid("dcfd"), 1_700_000_000);
+        r.call_end(d, &call(300, &[(9, 0.0)], 0.0, 5.0), t0);
+        r.call_end(d, &Call { unit_to_unit: true, ..call(300, &[(7, 0.0)], 0.0, 5.0) }, t0);
+        let (tg, unit) = names();
+        let n = Names { tg: &tg, unit: &unit, signals: &no_signals, name: &sname, id: &sidof, site: &site_name };
+        let ask = |what: &str, key: u32| r.query(&json!({ "what": what, "system": "dcfd", "key": key, "hours": 24 }), t0 + 60, &n);
+        let g = ask("tg", 300);
+        assert_eq!(g["talkers"].as_array().unwrap().iter().map(|x| x["unit"].as_u64().unwrap()).collect::<Vec<_>>(), [9], "{g}");
+        assert_eq!(g["row"]["calls"], 1);
+        let u = &r.systems[&d].units[&7];
+        assert_eq!((u.tx, u.tgs.len(), u.recent.len()), (1, 0, 0));
+        assert_eq!(ask("unit", 7)["partners"][0]["unit"], 300);
     }
 
     #[test]

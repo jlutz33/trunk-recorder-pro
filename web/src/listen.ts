@@ -8,6 +8,7 @@
 
 import { useRef, useSyncExternalStore } from "react";
 import { callsQuery, onRecorderMessage, setListen, shallowEqual, snapshot, subscribe, transport } from "./controller.ts";
+import { groupOf } from "./callee.ts";
 import { merge, nextPages, withPages, type Cursors } from "./callPages.ts";
 import { migrateSelection } from "./migrate.ts";
 import { withProduct } from "./products.ts";
@@ -145,8 +146,14 @@ export function useListen<T>(pick: (s: ListenState) => T): T {
 export { systemOf };
 export const tgKey = (system: string, talkgroup: number) => `${system}:${talkgroup}`;
 
-/** Its talkgroup and any patched with it. */
-const talkgroupsOf = (c: CallEntry) => [c.record.talkgroup, ...(c.record.patched_talkgroups ?? [])];
+/** Its talkgroup and any patched with it: none for a private call, which goes by its system alone. */
+const talkgroupsOf = (c: CallEntry) => [groupOf(c.record) ?? [], c.record.patched_talkgroups ?? []].flat();
+
+/** Its talkgroup's key, what Hold TG and Avoid go by; null for a private call, which has none. */
+export function keyOf(c: CallEntry): string | null {
+  const tg = groupOf(c.record);
+  return tg === null ? null : tgKey(systemOf(c), tg);
+}
 
 /**
  * The sites (by id) a saved call was heard on: the one it was kept from, and those whose copy it stands for (a
@@ -176,7 +183,8 @@ export function selected(sel: Selection, c: CallEntry, now = Date.now()): boolea
   if (sites && !heardOn(c).some((x) => sites.includes(x))) return false;
   if (sel.hold) return sel.hold.system === system && (sel.hold.talkgroup === null || talkgroupsOf(c).includes(sel.hold.talkgroup));
   if (sel.offSystems.includes(system)) return false;
-  return talkgroupsOf(c).some((tg) => {
+  const tgs = talkgroupsOf(c);
+  return !tgs.length || tgs.some((tg) => {
     const k = tgKey(system, tg);
     return !sel.offTalkgroups.includes(k) && !avoided(sel, k, now);
   });
@@ -254,14 +262,15 @@ export function holdTalkgroup(): void {
   const c = subject(state);
   const h = state.sel.hold;
   if (h && h.talkgroup !== null) return setSelection({ ...state.sel, hold: null });
-  if (c) setSelection({ ...state.sel, hold: { system: systemOf(c), talkgroup: c.record.talkgroup } });
+  const talkgroup = c && groupOf(c.record);
+  if (c && talkgroup !== null) setSelection({ ...state.sel, hold: { system: systemOf(c), talkgroup } });
 }
 
 /** Avoid the current talkgroup for `minutes` (0: until let go, and again: let it go). */
 export function avoid(minutes: number): void {
   const c = subject(state);
-  if (!c) return;
-  const k = tgKey(systemOf(c), c.record.talkgroup);
+  const k = c && keyOf(c);
+  if (!k) return;
   const now = Date.now();
   const { [k]: _, ...rest } = state.sel.avoid;
   // Expired avoids go too.
@@ -269,7 +278,7 @@ export function avoid(minutes: number): void {
   // AVOID again lets it go; a timed one (again) starts its time over.
   const again = minutes === 0 && avoided(state.sel, k, now);
   setSelection({ ...state.sel, avoid: again ? rest : { ...rest, [k]: minutes ? now + minutes * 60_000 : 0 } });
-  if (!again && state.playing && tgKey(systemOf(state.playing), state.playing.record.talkgroup) === k) skip();
+  if (!again && state.playing && keyOf(state.playing) === k) skip();
 }
 
 export function letGo(key: string): void {

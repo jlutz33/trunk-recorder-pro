@@ -15,6 +15,7 @@ import { DecodePage, FrequencyTable, SiteIdentityLine } from "./Decode.tsx";
 import { WatchedSites } from "./Systems.tsx";
 import { Overview } from "./Overview.tsx";
 import { EVENT_TYPES, EventFeed, EventsPage, eventAt, eventRows, eventsCsv, eventText, eventType, lasted, problemAt } from "./Events.tsx";
+import { OnAirChips } from "./Calls.tsx";
 import { CallsList, callsPage, OriginNote, OutOfBand, RadioPage, SitesTable, TalkgroupNamesEditor, Talkgroups } from "./Radio.tsx";
 import { NO_PAGES, withPages, type Pages } from "../callPages.ts";
 import { ToneTable, tonesShown } from "./Tones.tsx";
@@ -464,6 +465,34 @@ test("Radio: Listen live asks for the system by its id, and another system's pag
   assert.match(text(renderToString(<RadioPage />)), /Listening: a removed system /);
   setListen(true, null, null);
   assert.match(text(renderToString(<RadioPage />)), /Listening: all systems /);
+});
+
+test("Radio: a private call is to a radio: its name and page, not a talkgroup's; the group of its number is another call, and Listen asks for its own", (t) => {
+  twoSites([
+    { id: 7, system: 1, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 5004, unitToUnit: true, alphaTag: "", freqHz: 851_600_000, slot: null, state: "recording", reason: null, sources: [42], startS: 2 },
+    { id: 8, system: 1, systemName: "dcfd", site: "dcfd", alsoOn: [], talkgroup: 5004, alphaTag: "Group", freqHz: 851_700_000, slot: null, state: "recording", reason: null, sources: [], startS: 1 },
+  ]);
+  setView("radio", "dcfd");
+  const html = renderToString(<RadioPage />);
+  assert.match(html, /title="A private call, to this radio: its page"/);
+  assert.match(text(html), /Talkgroup Freq.* to radio 5004 .* 5004 ?Group/, "the radio called, then the talkgroup");
+  assert.equal(html.match(/title="This talkgroup(&#x27;|')s page"/g)?.length, 1);
+  const chips = renderToString(<OnAirChips s={snapshot()} system="dcfd" />);
+  assert.match(text(chips), /Radio 5004 .*Group/, "two on the air, though of one number");
+  // What's played follows the same rule as what's asked for.
+  t.after(() => setListen(false, null, null));
+  t.mock.method(LivePlayer.prototype, "resume", async () => {});
+  const played: number[] = [];
+  t.mock.method(LivePlayer.prototype, "play", (c: { callId: number }) => void played.push(c.callId));
+  const sent: ToRecorder[] = [];
+  t.mock.method(transport, "send", (m: ToRecorder) => void sent.push(m));
+  const heard = () => [7, 8].forEach((callId) => transport.onAudio({ callId, system: 1, talkgroup: 5004, samples: new Float32Array(160) }));
+  setListen(true, null, { talkgroup: 5004, unitToUnit: true });
+  heard();
+  setListen(true, null, { talkgroup: 5004, unitToUnit: false });
+  heard();
+  assert.deepEqual(sent.map((m) => m.type === "listen" && m.on && m.filters), [[{ system: null, talkgroup: 5004, unitToUnit: true }], [{ system: null, talkgroup: 5004 }]]);
+  assert.deepEqual(played, [7, 8]);
 });
 
 test("Radio: a system's page names why a call on the air isn't recorded, and lists its lost calls, by the recorder's own words", () => {

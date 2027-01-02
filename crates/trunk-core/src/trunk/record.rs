@@ -5,8 +5,8 @@
 pub use trunk_recorder_plugin::{CallCopy, CallRecord, ErrorInterval, FreqEntry, SrcEntry, SystemKind, ToneEntry, TonePattern};
 
 use super::calls::{Call, NotSaved};
-use crate::dsp::inband::pattern::info;
-use crate::dsp::inband::signal::{matching, Signal};
+use crate::dsp::inband::pattern::{info, Levelled};
+use crate::dsp::inband::signal::{known, matching, Signal};
 use crate::dsp::inband::{self, ToneSeg};
 use crate::dsp::inband::subaudible::Tone;
 use super::frames::FrameErrors;
@@ -475,11 +475,11 @@ pub fn call_record(call: &Call, info: &ConcludeInfo) -> (CallRecord, String) {
             })
             .collect(),
         tones: info.tones.iter().map(|t| tone_entry(t, &call.sources)).collect(),
-        tone_patterns: info.patterns.iter().map(|p| tone_pattern(p, talking_at(&call.sources, p.start), matching(info.signals, p, call.talkgroup).map(String::from).collect())).collect(),
+        tone_patterns: info.patterns.iter().map(|p| tone_pattern(p, talking_at(&call.sources, p.start), matching(info.signals, p, call.callee()).map(String::from).collect())).collect(),
         signals: {
             let mut ids: Vec<String> = Vec::new();
             for p in info.patterns {
-                for id in matching(info.signals, p, call.talkgroup) {
+                for id in matching(info.signals, p, call.callee()) {
                     if !ids.iter().any(|i| i == id) {
                         ids.push(id.into());
                     }
@@ -607,6 +607,11 @@ mod tests {
 
     /// `call`, recorded as `rec`, saved by `rules`.
     fn kept(call: Call, rec: Recorded, rules: SaveRules) -> Concluded {
+        kept_with(&[], call, rec, rules)
+    }
+
+    /// [`kept`], of a system with `signals`.
+    fn kept_with(signals: &[Signal], call: Call, rec: Recorded, rules: SaveRules) -> Concluded {
         let cx = SaveContext {
             rules,
             keep_encrypted: false,
@@ -618,7 +623,7 @@ mod tests {
             epoch_ms_at_zero: 0.0,
             units: None,
             unit_tags: None,
-            signals: &[],
+            signals,
             sound: mbe::Sound::default(),
             first_s: None,
             call_num: None,
@@ -722,18 +727,26 @@ mod tests {
         assert!((raised(beep.clone()) - own).abs() < 1.0, "the beep by {}, its talker by {own}", raised(beep));
     }
 
-    /// A faint whistle held in a pause, which is heard as a long tone, is as far under the speech as it was.
+    /// A faint whistle held in a pause, which is heard as a long tone, is as far under the speech as it was; the
+    /// same tone that is one of the system's signals has a level of its own, as a page does.
     #[test]
-    fn a_whistle_in_a_call_isnt_brought_up() {
+    fn a_whistle_in_a_call_isnt_brought_up_and_a_signal_is() {
         use crate::dsp::content::tests::{talk, tone};
         let audio = [talk(0.3, 4.0), vec![0.0; 800], tone(1800.0, 12_000, 0.03), vec![0.0; 800], talk(0.3, 4.0)].concat();
-        let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
-        audio.chunks(1440).enumerate().for_each(|(k, a)| _ = rec.push(a, &[], k as f64 * 0.18));
-        let saved = kept(Call { voice: Voice::Fm, ..Default::default() }, rec, SaveRules { normalize: Normalize::Transmission, ..Default::default() });
-        assert_eq!(saved.record.tone_patterns.iter().map(|p| p.pattern).collect::<Vec<_>>(), [trunk_recorder_plugin::PatternKind::Long]);
-        let raised = |r: std::ops::Range<usize>| crate::loudness::speech_level_db(&saved.audio[r.clone()]).unwrap() - crate::loudness::speech_level_db(&audio[r]).unwrap();
-        let (whistle, own) = (raised(37_000..44_000), crate::loudness::TARGET_DB - crate::loudness::speech_level_db(&audio[..32_000]).unwrap());
+        let saved = |signals: &[Signal]| {
+            let mut rec = Recorded::new(crate::trunk::inband::InBandSpec::default());
+            audio.chunks(1440).enumerate().for_each(|(k, a)| _ = rec.push(a, &[], k as f64 * 0.18));
+            let saved = kept_with(signals, Call { voice: Voice::Fm, ..Default::default() }, rec, SaveRules { normalize: Normalize::Transmission, ..Default::default() });
+            assert_eq!(saved.record.tone_patterns.iter().map(|p| p.pattern).collect::<Vec<_>>(), [trunk_recorder_plugin::PatternKind::Long]);
+            saved.audio
+        };
+        let level = |x: &[f32]| crate::loudness::speech_level_db(x).unwrap();
+        let (tone, own) = (37_000..44_000, crate::loudness::TARGET_DB - level(&audio[..32_000]));
+        let whistle = level(&saved(&[])[tone.clone()]) - level(&audio[tone.clone()]);
         assert!((whistle - own).abs() < 0.5, "{whistle}, the speech {own}");
+        let alert = Signal { id: "ALERT".into(), pattern: trunk_recorder_plugin::PatternKind::Long, hz: vec![1800.0], digits: String::new(), knox: false, extra_pct: 0.0, talkgroups: vec![] };
+        let alert = level(&saved(&[alert])[tone]);
+        assert!((alert - crate::loudness::TARGET_DB).abs() < 1.0, "{alert} dB");
     }
 
     #[test]
@@ -1131,7 +1144,11 @@ pub fn save_call(h: Held, cx: &SaveContext) -> Result<Concluded, Unsaved> {
     let parts = match rules.normalize {
         Normalize::Off => None,
         Normalize::Call => Some(Parts::whole(audio.len())),
-        Normalize::Transmission => Some(Parts::of(&audio, &talks, inband.patterns().iter().map(|p| (p.range(), info(p.kind).levelled)))),
+        Normalize::Transmission => {
+            // (A lone tone that is somebody's is no whistle, nor a held vowel: a page like any other.)
+            let levelled = |p| if known(cx.signals, p, call.callee()) { Levelled::Alone } else { info(p.kind).levelled };
+            Some(Parts::of(&audio, &talks, inband.patterns().iter().map(|p| (p.range(), levelled(p)))))
+        }
     };
     let level = Level { parts, gain_db };
     // (Before levelling, so its level is set from the cleaned speech; done off this thread.)

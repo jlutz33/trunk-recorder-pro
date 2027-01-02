@@ -13,7 +13,7 @@ use crate::p25::frame::{HDU, LDU1, LDU2, TDU, TDULC};
 use crate::p25::gps::LcPositions;
 use crate::p25::lc::{self, Lc, LinkControl};
 use crate::p25::voice::{decode_tdulc, imbe_bits_to_params, imbe_params_to_bits, ldu_codeword, ldu_codeword_end_bit, EncryptionSync, ALGID_CLEAR};
-use super::calls::Flags;
+use super::calls::{Callee, Flags};
 use super::taps::{AirFrame, Tap, TapPiece, TapSet};
 use super::vocoder::{Sent, Vocoder};
 use super::voice::{Crypt, Encryption, TrackerOut};
@@ -150,6 +150,12 @@ impl VoiceTracker {
     /// A unit-to-unit call's target, as link control named it.
     pub fn target(&self) -> Option<u32> {
         self.target
+    }
+
+    /// Who link control says the transmission is to. A radio called only on a conventional channel: a trunked
+    /// call's grant says who it is to, by whichever of the two talked first.
+    pub fn callee(&self) -> Option<Callee> {
+        self.tgid.map(Callee::Group).or(self.target.filter(|_| self.conventional).map(Callee::Radio))
     }
 
     /// The talkgroup the channel was granted for (None: not a trunked call).

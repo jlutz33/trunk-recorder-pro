@@ -253,3 +253,20 @@ passes for a fade. A call split at a terminator keeps `decrypted` on the call (t
 
 Checked: the workspace's tests; the corpus (27 of 27 match); `captures/regress.sh`, every call and frame as before (one Phase 2
 stream's file is written later in the log); CPU within 0.1 % on every decoding stage.
+
+### Step 2: calls
+
+| | Outcome |
+|---|---|
+| B4 | Done. One type says who a call is to: `Callee::{Group, Radio}` in the SDK (`CallRecord`, `CallInfo`, `Call`, `Message`, `LiveAudio` have `callee()`), `web/src/callee.ts` on the page. Confirmed: with the old `matches`, a private grant on the slot of the group of its number refreshes the group's call. Everything in the finding goes by it now, and what had the same fault beside it: the private call took the group's name, mode, Ignore and patches from the talkgroup file; `share.rs` sent the radio called to the directory as a talkgroup heard; lost calls linked it; a signal limited to talkgroups matched it; a slot's kept pre-roll, `gone`, `bounce_told`; `tgActive` / `unitActive` |
+| B4, filters | `talkgroup` in `ListenFilter`, `listenWants` and `callsQuery` is a group's, not a private call's. A `listen` filter takes `unitToUnit` beside it for a radio's (Active calls' **Listen**). The same cases are asserted in Rust and client.js |
+| B4, P25 conventional | Done: link control's target is the radio called (`VoiceTracker::callee`), on conventional channels only, since a trunked call's grant says who it is to. Filed under the radio, as DMR and NXDN were, not the row's default number. An answer would then have been a second call, as it was on DMR and NXDN: `Call::answered`, the trunked rule, is used there too |
+| B5 | Left, on the evidence. **TETRA**: EN 300 392-2's D-SETUP has only the calling party (14.8.11); D-TX GRANTED has the transmitting one (14.8.46). The standard doesn't say what a repeated D-SETUP carries once the floor has changed. In the corpus (`s-8b9d2d4f2a5d1e76`, `s-f83c69f276a4c90a`) the two late D-SETUPs seen name a radio that was both caller and talker. **NXDN**: no capture has a `VCALL_ASSGN_DUP`; its sites repeat `VCALL_ASSGN`, one channel a transmission, and name its talker. To settle it: a capture of a TETRA cell repeating D-SETUP after another radio was granted the floor, and any NXDN site that sends DUP |
+| L1 | Done: `inband::signal::known` (one of the system's signals, or named by tone frames) is what levels a lone long tone or beep by itself, and what keeps a steady conventional call. The engine's third test stays `signals.is_empty()`: it has the names in hand, and a beep named by tone frames alone is still no news |
+| Docs | Done: `CallSource`'s `signal` and `by_signal`; `Callee`; the #548 entry |
+
+Left as it was: a row's `TG` code matches the number the air gives, a radio's too; `recent` and `tgs` of a radio leave its private
+calls out (rows already kept can still have them; its partners and counts have them); tone events, taps, plugin audio and delay
+rules carry the number alone; on Phase 1 a trunked private call's target isn't compared with the grant.
+
+Checked: the workspace's tests (on SQLite; no PostgreSQL here), the web's, and the corpus (27 of 27 match).

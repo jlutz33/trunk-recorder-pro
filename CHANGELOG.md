@@ -21,10 +21,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **A call says when it's private**: `unit_to_unit` in its JSON, and in the live calls plugins and interfaces are told of, when its
   `talkgroup` is a radio rather than a group. Nothing told plugins so. On TETRA, whose talkgroups and radio IDs are the same size, a
   private call was uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.
-  Private calls on conventional DMR and NXDN channels say so as well, and the radios called are no longer listed among the talkgroups heard.
+  Private calls on conventional P25, DMR and NXDN channels say so as well. On P25 they are now filed under the radio called, not
+  the channel's own number.
 
 ### Fixed
 
+- **A private call is no longer taken for a talkgroup's call.** A system's talkgroups and radios can have the same numbers, and a
+  private call to radio 5004 passed for one on talkgroup 5004. It could go on in that talkgroup's recording when it was given the
+  channel, or be left out as that talkgroup is ignored, and it had its name. The radios called were listed among the talkgroups heard,
+  on Listen, on a radio's page and in what **Share** sends to the directory. Now the dashboard shows the radio called, by name when
+  it's known, and opens its page; and a talkgroup's calls, live or recorded, are its own. On conventional channels, a private call
+  that is answered is one call, as it is on trunked systems.
+- **Level each transmission: a page of one long tone is as loud as the rest** when it's one of the system's signals, or sent as a tone
+  by the radio system. It was held to the level of the speech around it, as a whistle is.
 - **DMR Tier III and Capacity Max: a call's radios are the ones talking** (#536). A site repeats a call's grant while it goes
   on, for radios joining late, and some name the radio that set the call up in every one. Each was taken for a change of talker, so
   the call's list of radios went back and forth about once a second, mostly naming the wrong one, in its JSON, in what plugins are

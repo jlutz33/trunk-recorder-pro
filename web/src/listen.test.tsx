@@ -54,6 +54,17 @@ const tgList = () => text(renderToString(<ListenPage tab="talkgroups" />));
 const concluded = (c: CallEntry) => transport.onMessage({ type: "concluded", entry: c });
 const showing = () => text(renderToString(<ListenPage />));
 
+test("Listen: a private call is no talkgroup's: not in the list, nor held, avoided or switched off as the group of its number", () => {
+  const to = (talkgroup: number): CallEntry => ({ ...call("south", talkgroup), record: { ...call("south", talkgroup).record, unit_to_unit: true } });
+  const sel = readSelection(null);
+  assert.ok(wanted(sel, to(200)) && wanted({ ...sel, offTalkgroups: ["dcfd:200"] }, to(200)) && wanted({ ...sel, avoid: { "dcfd:200": 0 } }, to(200)), "EMS off or avoided isn't it");
+  assert.ok(!wanted({ ...sel, hold: { system: "dcfd", talkgroup: 200 } }, to(200)) && !wanted({ ...sel, offSystems: ["dcfd"] }, to(200)));
+  twoSites();
+  transport.onMessage({ type: "concluded", entry: to(7001234) });
+  assert.match(tgList(), /3 of 3 talkgroups/);
+  assert.match(showing(), /Radio 7001234/);
+});
+
 test("Listen: a system of sites has one talkgroup list, and a talkgroup switched on plays from either site", () => {
   twoSites();
   const list = tgList();

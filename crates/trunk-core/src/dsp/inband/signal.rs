@@ -5,7 +5,7 @@
 use super::pattern::{nearly_long, Pattern, PatternKind};
 use super::tables::{candidates, tolerance, AUDIO_TOL, FRAME_TOL};
 use super::Origin;
-use trunk_recorder_plugin::filter::talkgroup_matches;
+use trunk_recorder_plugin::{filter::talkgroup_matches, Callee};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Signal {
@@ -22,21 +22,21 @@ pub struct Signal {
     /// heard tone may be from `hz`, % of it (0: no further).
     pub extra_pct: f32,
     /// The talkgroups it's sent on: numbers, ranges (`1000-1099`) and
-    /// patterns (`507*`, `12?45`). Empty: any.
+    /// patterns (`507*`, `12?45`), none of them a private call. Empty: any call.
     pub talkgroups: Vec<String>,
 }
 
 impl Signal {
-    /// Whether `p`, heard on talkgroup `tg`, is this signal.
-    pub fn matches(&self, p: &Pattern, tg: u32) -> bool {
-        self.matches_heard(&Heard { kind: p.kind, hz: &p.hz, lengths: &p.lengths, digits: &p.digits, knox: p.knox, frame: p.origin == Origin::Frame }, tg)
+    /// Whether `p`, heard on a call to `to`, is this signal.
+    pub fn matches(&self, p: &Pattern, to: Callee) -> bool {
+        self.matches_heard(&Heard { kind: p.kind, hz: &p.hz, lengths: &p.lengths, digits: &p.digits, knox: p.knox, frame: p.origin == Origin::Frame }, to)
     }
 
-    /// Whether a pattern heard on talkgroup `tg`, described by its parts, is this signal.
-    pub fn matches_heard(&self, p: &Heard, tg: u32) -> bool {
+    /// Whether a pattern heard on a call to `to`, described by its parts, is this signal.
+    pub fn matches_heard(&self, p: &Heard, to: Callee) -> bool {
         // (A long tone heard a little short is a beep, and still that signal.)
         let short = self.pattern == PatternKind::Long && p.kind == PatternKind::Beep && p.lengths.first().is_some_and(|&s| nearly_long(s));
-        if !(p.kind == self.pattern || short) || !(self.talkgroups.is_empty() || self.talkgroups.iter().any(|t| talkgroup_matches(t, tg))) {
+        if !(p.kind == self.pattern || short) || !(self.talkgroups.is_empty() || to.group().is_some_and(|tg| self.talkgroups.iter().any(|t| talkgroup_matches(t, tg)))) {
             return false;
         }
         match p.kind {
@@ -118,9 +118,16 @@ pub fn tolerance_note(kind: PatternKind, hz: &[f32], knox: bool, extra_pct: f32)
     out + " Lengths aren't matched (pagers vary them): they're what ▶ plays."
 }
 
-/// The ids of the signals `p` is, heard on talkgroup `tg`.
-pub fn matching<'a>(signals: &'a [Signal], p: &Pattern, tg: u32) -> impl Iterator<Item = &'a str> {
-    signals.iter().filter(move |s| s.matches(p, tg)).map(|s| s.id.as_str())
+/// The ids of the signals `p` is, heard on a call to `to`.
+pub fn matching<'a>(signals: &'a [Signal], p: &Pattern, to: Callee) -> impl Iterator<Item = &'a str> {
+    signals.iter().filter(move |s| s.matches(p, to)).map(|s| s.id.as_str())
+}
+
+/// Whether tones `p`, heard on a call to `to`, are known to be somebody's, sent on purpose: one of the system's
+/// `signals`, or named by the vocoder's tone frames, which no whistle on the air makes. A lone long tone or beep
+/// that isn't may be a whistle, or speech taken for a tone.
+pub fn known(signals: &[Signal], p: &Pattern, to: Callee) -> bool {
+    p.origin == Origin::Frame || matching(signals, p, to).next().is_some()
 }
 
 #[cfg(test)]
@@ -156,36 +163,49 @@ mod tests {
         let (long, beep) = (signal("ALERT", PatternKind::Long, &[660.0], "", &["7"]), signal("BEEP", PatternKind::Beep, &[660.0], "", &[]));
         for (s, is_long, is_beep) in [(0.5, false, true), (0.84, false, true), (0.86, true, true), (0.98, true, true), (1.0, true, false), (3.0, true, false)] {
             let p = heard(s);
-            assert_eq!((long.matches(&p, 7), beep.matches(&p, 7)), (is_long, is_beep), "{s} s");
+            assert_eq!((long.matches(&p, Callee::Group(7)), beep.matches(&p, Callee::Group(7))), (is_long, is_beep), "{s} s");
             assert_eq!(p.kind, if s < 1.0 { PatternKind::Beep } else { PatternKind::Long }, "said as it was heard");
         }
-        assert!(!long.matches(&heard(0.98), 8), "another talkgroup");
-        assert!(!signal("OTHER", PatternKind::Long, &[700.0], "", &[]).matches(&heard(0.98), 7), "another tone");
+        assert!(!long.matches(&heard(0.98), Callee::Group(8)), "another talkgroup");
+        assert!(!signal("OTHER", PatternKind::Long, &[700.0], "", &[]).matches(&heard(0.98), Callee::Group(7)), "another tone");
         assert!(tolerance_note(PatternKind::Long, &[660.0], false, 0.0).contains("0.85 s"));
         assert!(nearly_long(0.86) && !nearly_long(0.84), "the figure the note says");
+    }
+
+    /// A signal sent on certain talkgroups isn't one on a call to a radio of such a number; one sent on any is.
+    /// A lone tone is known for somebody's when it's a signal there, or tone frames name it.
+    #[test]
+    fn a_lone_tone_is_known_by_its_signal_or_its_frames() {
+        let tone = |origin| Pattern { kind: PatternKind::Long, hz: vec![1000.0], lengths: vec![2.0], ..page([0.0, 0.0], origin) };
+        let only = |tgs: &[&str]| [signal("ALERT", PatternKind::Long, &[1000.0], "", tgs)];
+        let heard = tone(Origin::Audio);
+        for (signals, to, is) in [(&only(&["7"])[..], Callee::Group(7), true), (&only(&["7"]), Callee::Radio(7), false), (&only(&[]), Callee::Radio(7), true), (&[], Callee::Group(7), false)] {
+            assert_eq!(known(signals, &heard, to), is, "{to:?}");
+            assert!(known(signals, &tone(Origin::Frame), to));
+        }
     }
 
     #[test]
     fn pages_digits_and_morse() {
         // The chart's QC2 126/128 against Phase 2's 781.25 / 875; and the audio's 788 / 880.
         let norwalk = signal("NORWALK_EMS", PatternKind::TwoTone, &[788.5, 879.0], "", &["20341"]);
-        assert!(norwalk.matches(&page([781.25, 875.0], Origin::Frame), 20341));
-        assert!(norwalk.matches(&page([788.0, 880.0], Origin::Audio), 20341));
-        assert!(!norwalk.matches(&page([781.25, 875.0], Origin::Frame), 20342), "another talkgroup");
-        assert!(!norwalk.matches(&page([875.0, 781.25], Origin::Frame), 20341), "B then A");
-        assert!(!norwalk.matches(&page([760.0, 880.0], Origin::Audio), 20341), "A 3.6 % off in the audio");
-        assert!(!norwalk.matches(&page([775.0, 880.0], Origin::Audio), 20341), "A 1.7 % off");
+        assert!(norwalk.matches(&page([781.25, 875.0], Origin::Frame), Callee::Group(20341)));
+        assert!(norwalk.matches(&page([788.0, 880.0], Origin::Audio), Callee::Group(20341)));
+        assert!(!norwalk.matches(&page([781.25, 875.0], Origin::Frame), Callee::Group(20342)), "another talkgroup");
+        assert!(!norwalk.matches(&page([875.0, 781.25], Origin::Frame), Callee::Group(20341)), "B then A");
+        assert!(!norwalk.matches(&page([760.0, 880.0], Origin::Audio), Callee::Group(20341)), "A 3.6 % off in the audio");
+        assert!(!norwalk.matches(&page([775.0, 880.0], Origin::Audio), Callee::Group(20341)), "A 1.7 % off");
         let wider = Signal { extra_pct: 2.5, ..norwalk.clone() };
-        assert!(wider.matches(&page([760.0, 880.0], Origin::Audio), 20341), "within 1.5 % + 2.5 %");
+        assert!(wider.matches(&page([760.0, 880.0], Origin::Audio), Callee::Group(20341)), "within 1.5 % + 2.5 %");
         let mut dtmf = page([0.0, 0.0], Origin::Audio);
         (dtmf.kind, dtmf.hz, dtmf.digits) = (PatternKind::Digits, vec![], "072864".into());
-        assert!(signal("SIREN_SIGNAL_2", PatternKind::Digits, &[], "072864", &[]).matches(&dtmf, 3));
+        assert!(signal("SIREN_SIGNAL_2", PatternKind::Digits, &[], "072864", &[]).matches(&dtmf, Callee::Group(3)));
         dtmf.knox = true;
-        assert!(!signal("SIREN_SIGNAL_2", PatternKind::Digits, &[], "072864", &[]).matches(&dtmf, 3), "the same keys on KNOX");
-        assert!(Signal { knox: true, ..signal("SIREN_KNOX", PatternKind::Digits, &[], "072864", &[]) }.matches(&dtmf, 3));
+        assert!(!signal("SIREN_SIGNAL_2", PatternKind::Digits, &[], "072864", &[]).matches(&dtmf, Callee::Group(3)), "the same keys on KNOX");
+        assert!(Signal { knox: true, ..signal("SIREN_KNOX", PatternKind::Digits, &[], "072864", &[]) }.matches(&dtmf, Callee::Group(3)));
         let mut cw = page([0.0, 0.0], Origin::Audio);
         (cw.kind, cw.hz, cw.digits) = (PatternKind::Morse, vec![990.0], "WRV713".into());
         let id = [signal("PW_ID", PatternKind::Morse, &[], "wrv713", &[]), signal("OTHER", PatternKind::Morse, &[], "WRV714", &[])];
-        assert_eq!(matching(&id, &cw, 3).collect::<Vec<_>>(), ["PW_ID"]);
+        assert_eq!(matching(&id, &cw, Callee::Group(3)).collect::<Vec<_>>(), ["PW_ID"]);
     }
 }

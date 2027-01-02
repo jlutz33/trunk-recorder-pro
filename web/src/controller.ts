@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
 import { received, tell } from "./frame.ts";
+import { calleeFilter, calleeOf, type Callee } from "./callee.ts";
 import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
@@ -177,7 +178,7 @@ export interface AppState {
   /** Only play this system's calls live (its id; null = any). */
   listenSystem: number | null;
   /** Only play this talkgroup live (null = any). */
-  listenTalkgroup: number | null;
+  listenTo: Callee | null;
   /** The call playing live; `system` is its system's short name. */
   nowPlaying: { system: string; talkgroup: number; callId: number } | null;
   /** The first-run survey, as the recorder last reported it. */
@@ -345,7 +346,7 @@ let state: AppState = {
   heard: {},
   listen: false,
   listenSystem: null,
-  listenTalkgroup: null,
+  listenTo: null,
   nowPlaying: null,
   survey: { stage: "idle" },
   found: [],
@@ -573,7 +574,7 @@ function take(m: FromRecorder): void {
     case "hello":
       set({ version: m.version, platform: m.platform, computer: m.computer ?? "", startedAt: m.startedAt ?? null, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
       void refreshSession();
-      if (state.listen) transport.send(listenMessage(true, state.listenSystem, state.listenTalkgroup));
+      if (state.listen) transport.send(listenMessage(true, state.listenSystem, state.listenTo));
       // (A new connection: it watches nothing until told.)
       sendTopics(true);
       // Edits not answered before the connection dropped: sent again (shown meanwhile).
@@ -2691,22 +2692,25 @@ export function systemNameOf(s: AppState, system: number): string {
   return s.status?.systemNames?.[system] ?? "";
 }
 
-/** The `listen` filters the page's one system (its id; null = any) and talkgroup (null = any) make. */
-const listenFilters = (system: number | null, talkgroup: number | null): ListenFilter[] => (system === null && talkgroup === null ? [] : [{ system, talkgroup }]);
+/** The `listen` filters the page's one system (its id; null = any) and talkgroup or radio called (null = any) make. */
+const listenFilters = (system: number | null, to: Callee | null): ListenFilter[] => (system === null && to === null ? [] : [{ system, ...(to ? calleeFilter(to) : { talkgroup: null }) }]);
 
-function listenMessage(on: boolean, system: number | null, talkgroup: number | null): ToRecorder {
-  return on ? { type: "listen", on, filters: listenFilters(system, talkgroup) } : { type: "listen", on };
+function listenMessage(on: boolean, system: number | null, to: Callee | null): ToRecorder {
+  return on ? { type: "listen", on, filters: listenFilters(system, to) } : { type: "listen", on };
 }
 
-/** Live audio on/off; optionally only one system's (its id; null = any) and/or one talkgroup's. */
-export function setListen(on: boolean, system: number | null = state.listenSystem, talkgroup: number | null = state.listenTalkgroup): void {
-  set({ listen: on, listenSystem: system, listenTalkgroup: talkgroup });
-  transport.send(listenMessage(on, system, talkgroup));
+/** Live audio on/off; optionally only one system's (its id; null = any) and/or one talkgroup's, or the private calls to one radio. */
+export function setListen(on: boolean, system: number | null = state.listenSystem, to: Callee | null = state.listenTo): void {
+  set({ listen: on, listenSystem: system, listenTo: to });
+  transport.send(listenMessage(on, system, to));
   if (on) void player.resume().catch(() => {});
   else player.stop();
 }
 
 function onAudio(a: AudioChunk): void {
   // (What's still on its way after the filters changed: the recorder sends only what they want.)
-  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTalkgroup), systemId(state.status, a.system), a.talkgroup)) player.play(a);
+  // (A frame says the number alone: whether it's a radio's, its call does, once a status has told of it.)
+  const call = state.calls.find((c) => c.id === a.callId);
+  const unitToUnit = call ? calleeOf(call).unitToUnit : state.listenTo?.unitToUnit;
+  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTo), systemId(state.status, a.system), a.talkgroup, unitToUnit)) player.play(a);
 }
