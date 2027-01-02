@@ -1,8 +1,9 @@
 //! Bringing the store up to date with the capture folder: one full walk the
 //! first time the store sees a folder, then, on every start, a look at the
-//! last two days' folders for calls recorded while the recorder was off. Runs
-//! on its own thread, a batch at a time: it flushes every [`MAX_BATCH`] rows,
-//! so a live write never queues behind it.
+//! day folders since the newest call in it (the last two days' at least) for
+//! calls recorded while it, or the recorder, was off. Runs on its own
+//! thread, a batch at a time: it flushes every [`MAX_BATCH`] rows, so a live
+//! write never queues behind it.
 
 use std::collections::BTreeSet;
 use std::fs::DirEntry;
@@ -21,6 +22,12 @@ use crate::runtime::Ctx;
 /// Files between progress lines in the log.
 const LOG_EVERY: usize = 10_000;
 
+const DAY_S: i64 = 86_400;
+
+/// The `meta` key of a catch-up longer than a day that hasn't finished: when it looks from (Unix ms; "": none).
+/// The live calls stored meanwhile are newer than what it has left to find.
+const CATCHING_UP: &str = "backfill_from";
+
 /// What a run did.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Stats {
@@ -37,19 +44,20 @@ pub struct Stats {
     /// Folders asked for that aren't there: the capture folder itself (not
     /// made yet), or a reconcile's recent day folders.
     pub missing: usize,
-    /// The capture folder itself could not be read, so nothing was recorded
-    /// as done and the next start walks it again.
+    /// The capture folder itself could not be read, or the walk stopped
+    /// early, so nothing was recorded as done and the next start walks it
+    /// again.
     pub aborted: bool,
 }
 
-/// The day folders of the last two days for every system and conventional
-/// system. In the default layout: its short name, and every name its sites
-/// were recorded under before. With a file name format (the config's or the
+/// The day folders from the day before `since_s` to now (so the last two
+/// days' at least) for every system and conventional system. In the default
+/// layout: its short name, and every name its sites were recorded under before. With a file name format (the config's or the
 /// system's own): the folders the format makes for a day, for each of its
 /// sites when the format names the site. A format that keeps a day's calls
 /// in no one folder (talkgroups above the day) has none: those calls are
 /// indexed as they're recorded, but not looked for here.
-pub fn recent_folders(cfg: &Config, now_s: i64) -> Vec<PathBuf> {
+pub fn recent_folders(cfg: &Config, since_s: i64, now_s: i64) -> Vec<PathBuf> {
     let dir = Path::new(&cfg.recording.capture_dir);
     let format = |o: &trunk_app::config::RecordingOverride| cfg.recording.with(o).filename_format;
     // (Each system: its format, its short name, the names it was recorded under before, its sites.)
@@ -60,7 +68,9 @@ pub fn recent_folders(cfg: &Config, now_s: i64) -> Vec<PathBuf> {
         .collect();
     systems.extend(cfg.conventional.iter().map(|v| (format(&v.recording), v.short_name.clone(), Vec::new(), Vec::new())));
     let mut folders = BTreeSet::new();
-    for t in [now_s, now_s - 86_400] {
+    let first = since_s.min(now_s) - DAY_S;
+    // (`first` itself too: the steps back from now needn't land on its day.)
+    for t in (0..).map(|d| now_s - d * DAY_S).take_while(|t| *t > first).chain([first]) {
         let offset = crate::runtime::local_offset(t);
         for (format, short_name, old, sites) in &systems {
             if format.trim().is_empty() {
@@ -91,12 +101,14 @@ pub fn start(ctx: Arc<Ctx>) {
         log::debug!("Call store: a backfill is already running");
         return;
     }
+    // (Asked before this run's calls are stored: they'd be the newest.)
+    let now_ms = crate::clock::unix_ms() as i64;
+    let since_ms = missed_since(&ctx.db, now_ms);
     let (dir, recent, days) = {
         let c = ctx.config.lock().unwrap();
-        let now_s = (crate::clock::unix_ms() / 1000) as i64;
         (
             PathBuf::from(&c.recording.capture_dir),
-            recent_folders(&c, now_s),
+            recent_folders(&c, since_ms / 1000, now_ms / 1000),
             ctx.opened_storage.retention_days,
         )
     };
@@ -105,13 +117,45 @@ pub fn start(ctx: Arc<Ctx>) {
         .name("db-backfill".into())
         .spawn(move || {
             let _end = EndBackfill(ctx.db.clone());
-            let now_ms = crate::clock::unix_ms() as i64;
-            run(&ctx.db, &dir, &recent, days, now_ms);
+            catch_up(&ctx.db, &dir, &recent, days, since_ms, now_ms);
         });
     if let Err(e) = spawned {
         db.end_backfill();
         log::warn!("Call store: could not start the backfill: {e}");
     }
+}
+
+/// From when calls may be missing from the store (Unix ms): its newest call,
+/// or where a catch-up that didn't finish began; now, when it has none.
+fn missed_since(db: &Db, now_ms: i64) -> i64 {
+    let newest = db.store().and_then(|s| s.newest_start()).unwrap_or_else(|e| {
+        log::warn!("Call store: reading its newest call: {e}");
+        None
+    });
+    let unfinished = meta(db, CATCHING_UP).and_then(|v| v.parse().ok());
+    newest.into_iter().chain(unfinished).fold(now_ms, i64::min)
+}
+
+/// [`run`], remembering where it looks from until it's done when that's
+/// more than a day back: stopped halfway, the next start looks from there
+/// again.
+fn catch_up(db: &Db, capture_dir: &Path, recent_folders: &[PathBuf], retention_days: u32, since_ms: i64, now_ms: i64) -> Stats {
+    let long = since_ms < now_ms - DAY_S * 1000;
+    let remember = |from: String| {
+        db.send(Change::Meta { key: CATCHING_UP.into(), value: from });
+        if let Err(e) = db.flush() {
+            log::warn!("Call store: {e}");
+        }
+    };
+    if long {
+        remember(since_ms.to_string());
+    }
+    let stats = run(db, capture_dir, recent_folders, retention_days, now_ms);
+    // (None of the folders there: the disk may not be mounted yet.)
+    if long && !stats.aborted && stats.missing < recent_folders.len().max(1) {
+        remember(String::new());
+    }
+    stats
 }
 
 /// Clears the single-flight flag when the backfill thread ends, however it ends.
@@ -301,6 +345,7 @@ pub fn run(
         log::warn!("Call store: {} folder(s) under {folder} could not be read; their calls aren't indexed", stats.unreadable);
     }
     if let Err(e) = walked {
+        stats.aborted = true;
         log::warn!("Call store: the backfill stopped early: {e}");
     } else if full {
         match not_done_why(&stats) {
@@ -322,7 +367,7 @@ pub fn run(
         }
     } else if !roots.is_empty() && stats.missing == roots.len() {
         log::info!(
-            "Call store: none of the last two days' {} folders under {folder} are there",
+            "Call store: none of the {} day folders looked in under {folder} are there",
             roots.len()
         );
     }
@@ -550,7 +595,7 @@ mod tests {
         let dir = TestDir::new("backfill-names");
         let ctx = crate::runtime::test_ctx(&dir);
         let cfg = ctx.config.lock().unwrap().clone();
-        let folders = recent_folders(&cfg, 1_700_000_000);
+        let folders = recent_folders(&cfg, 1_700_000_000, 1_700_000_000);
         let want = |n: &str, t: i64| {
             Path::new(&cfg.recording.capture_dir).join(trunk_app::filename::default_path(
                 n,
@@ -566,6 +611,49 @@ mod tests {
         }
         let unique: BTreeSet<_> = folders.iter().collect();
         assert_eq!(unique.len(), folders.len());
+    }
+
+    /// The store off for a week (an older version gone back to, [`crate::db::schema::Meets::Newer`]), or the
+    /// recorder: every day since its newest call is looked in, not only the last two; and a look cut short is
+    /// taken up again, whatever has been recorded since.
+    #[test]
+    fn calls_missed_for_a_week_are_found() {
+        let day = |n: i64| 1_700_000_000_000 + n * DAY_S * 1000;
+        let rel = |n: i64| {
+            let t = day(n) / 1000;
+            format!("{}/{n}", trunk_app::filename::default_path("s", "", t, crate::runtime::local_offset(t)).trim_end_matches('/'))
+        };
+        let calls: Vec<(String, u32, i64)> = (0..8).map(|n| (rel(n), 1, day(n))).collect();
+        let refs: Vec<(&str, u32, i64)> = calls.iter().map(|(p, t, s)| (p.as_str(), *t, *s)).collect();
+        let dir = capture("week", &refs[..1]);
+        let cfg = Config::from_value(serde_json::json!({ "recording": { "captureDir": &*dir }, "systems": [{ "shortName": "s" }] })).unwrap();
+        let (db, _) = Db::for_test("backfill-week");
+        run(&db, &dir, &[], 0, day(0));
+        db.flush().unwrap();
+        for (p, tg, start) in &calls[1..] {
+            let p = dir.join(p);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p.with_extension("json"), record(*tg, *start).to_json()).unwrap();
+        }
+        let look = |since: i64| {
+            let s = catch_up(&db, &dir, &recent_folders(&cfg, since / 1000, day(7) / 1000), 0, since, day(7));
+            db.flush().unwrap();
+            s
+        };
+        assert_eq!(missed_since(&db, day(7)), day(0));
+        // (Cut short: only remembered, and a live call stored.)
+        db.send(Change::Meta { key: CATCHING_UP.into(), value: day(0).to_string() });
+        db.send(Change::Call { row: call_row(&calls[7].0, &record(1, day(7)), true, true, None, 0), live: true });
+        db.flush().unwrap();
+        let since = missed_since(&db, day(7));
+        assert_eq!(since, day(0), "not from the live call");
+        assert_eq!(look(since).indexed, 6);
+        assert_eq!(count(&db, "select count(*) from calls"), 8);
+        assert_eq!(missed_since(&db, day(7)), day(7), "done: from the newest call again");
+        // (None of its folders there, a disk not mounted: looked from there again.)
+        catch_up(&db, &dir, &[dir.join("gone")], 0, day(0), day(7));
+        db.flush().unwrap();
+        assert_eq!(missed_since(&db, day(7)), day(0));
     }
 
     #[test]
@@ -600,7 +688,7 @@ mod tests {
         }
         want.sort();
         want.dedup();
-        let got: Vec<String> = recent_folders(&cfg, now).iter().map(|p| p.display().to_string()).collect();
+        let got: Vec<String> = recent_folders(&cfg, now, now).iter().map(|p| p.display().to_string()).collect();
         assert_eq!(got, want, "PGE keeps talkgroups above the day: no folder");
     }
 

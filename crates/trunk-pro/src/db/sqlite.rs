@@ -220,7 +220,7 @@ impl From<rusqlite::Error> for OpenError {
 /// Open the writer's connection: contents sound, pragmas set, schema current.
 fn open_sound(path: &Path) -> Result<Connection, OpenError> {
     // (Looked at before anything is set: a newer version's file isn't so much as checkpointed.)
-    if let Some(v) = version_at(path).filter(|v| *v > schema::SCHEMA_VERSION) {
+    if let Some(v) = version_at(path).filter(|v| schema::meets(Dialect::Sqlite, *v) == schema::Meets::Newer) {
         return Err(OpenError::Newer(v));
     }
     let conn = Connection::open(path)?;
@@ -244,7 +244,7 @@ fn open_sound(path: &Path) -> Result<Connection, OpenError> {
 }
 
 /// The schema version of the store at `path`, only read: None for no file, or one that isn't a database.
-pub fn version_at(path: &Path) -> Option<u32> {
+fn version_at(path: &Path) -> Option<u32> {
     open_reader(path).ok()?.query_row("pragma user_version", [], |r| r.get(0)).ok()
 }
 

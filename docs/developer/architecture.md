@@ -2091,7 +2091,9 @@ frequency, out of band too). Setup's Radios tab and the RF page show it (`web/sr
   Low-write mode keeps no call index. How a store of another schema version is taken is one
   decision for both backends (`schema::meets`): an older one is brought up to this one when the
   change only adds to it (`schema::upgrade`), otherwise set aside and made afresh; a newer one is
-  left untouched, with the store off (`storeOff`), so that going back a version loses nothing.
+  left untouched, with the store off (`storeOff`), so that going back a version loses nothing. The calls
+  recorded meanwhile are indexed at the next start with it open: `db/backfill.rs` looks in every day
+  folder since the store's newest call.
 - An older install's `<short>.talkgroups.csv`, `<short>.bandplan`, `<short>.units.csv`,
   `conventional.heard.json`, `tune.json` and `radio/<short>.json` are imported once and renamed
   `.imported` or `.unused` (`migrate.rs`).

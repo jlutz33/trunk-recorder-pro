@@ -218,3 +218,9 @@ A store made by a **newer** version is left as it is, SQLite or PostgreSQL: afte
 version, the recorder records with its store off and says why. Update again to use it, or, to stay on
 the older version, move `trunk-pro.sqlite` away (its `-wal` file with it) or give the recorder
 another PostgreSQL database.
+
+While the store is off, the recorder has none of what's [kept in it](#what-it-keeps). Talkgroups have no
+names or priorities, and the ones you ignore are recorded like any other. Calls are still saved as files.
+Once the store is back, those calls are added to the call list from their `.json` files, however many
+days it was off. The exception is a file name format with the talkgroup's folder above the day's: its
+calls stay on disk but aren't added.
