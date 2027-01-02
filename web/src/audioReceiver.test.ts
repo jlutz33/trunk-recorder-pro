@@ -281,4 +281,8 @@ test("listenWants: any filter matches, a filter's missing part takes any, none i
   assert.ok(listenWants(filters, 3, 101) && listenWants(filters, 5, 5) && listenWants(filters, 8, 7));
   assert.ok(!listenWants(filters, 3, 102) && !listenWants(filters, 8, 8) && !listenWants(filters, null, 101));
   assert.ok(listenWants([], 8, 8));
+  // A private call to radio 101: not talkgroup 101's, and its radio's alone when that's asked for.
+  assert.ok(!listenWants(filters, 3, 101, true) && listenWants(filters, 5, 101, true) && listenWants([], 8, 101, true));
+  const radio = [{ system: 3, talkgroup: 101, unitToUnit: true }];
+  assert.ok(listenWants(radio, 3, 101, true) && !listenWants(radio, 3, 101) && !listenWants(radio, 3, 102, true));
 });

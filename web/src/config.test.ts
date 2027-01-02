@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
-import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, idForm, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, sameSignal, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
+import { filenameProblem, kindLabel, siteLockFields, systemType, activeSites, airspyGains, defaultConfig, desktopOnly, desktopOnlyWhy, hasBiasT, highestRate, kindDesktopOnly, kindNeedsDriver, networkAddress, numberSource, radioInUse, radiosOf, sourceCaps, onNetwork, detectRadios, pickable, foundRadio, idForm, deviceId, nameDongle, DRIVER_KINDS, importTrunkRecorderConfig, nameProblem, newHydrasdr, newSiteName, newSystem, normalizeSystem, placeSources, radioName, rateFor, rateOk, ratesText, resolvedCenters, roaming, usableHalfWidth, sameOnTheAir, networkOf, sitesHeard, sameSignal, sameSite, siteAddress, siteNameOf, sourceAdvice, sourceIndex, SOURCE_KINDS, sourceFor, sourceKey, startProblem } from "./config.ts";
 import type { Config, FoundRadio, SiteIdentity, SiteStatus, Source, SystemStatus } from "./protocol.ts";
 import { parseFormat, pieceProblem } from "./filenameFormat.ts";
 import { filenameTokens, numberSystems, siteAgrees } from "./rules.ts";
@@ -76,12 +76,17 @@ test("sameOnTheAir: systems set up apart whose sites announce one system", () =>
   const c: Config = defaultConfig();
   c.systems.push(newSystem(c, { shortName: "dcfd" }), newSystem(c, { shortName: "dcfd2" }), newSystem(c, { shortName: "other", expect: { wacn: 0xbee00, sysId: 0x9 } }), newSystem(c, { shortName: "cm", type: "dmr" }));
   const id = (x: Partial<SiteIdentity>): SiteIdentity => ({ nac: null, wacn: null, sysId: null, rfss: null, site: null, ...x });
-  const site = (name: string, identity: Partial<SiteIdentity>): SiteStatus =>
-    ({ index: 0, siteId: 0, key: "", name, nowS: 0, controlChannelHz: null, source: null, identity: id(identity), good: 0, bad: 0, modulation: null, activeCalls: 0, recording: 0, callsConcluded: 0, mismatch: null, adjacent: [] });
+  c.systems.forEach((x, i) => (x.sites[0].id = i + 1));
+  const site = (name: string, siteId: number, identity: Partial<SiteIdentity>): SiteStatus =>
+    ({ index: 0, siteId, key: "", name, nowS: 0, controlChannelHz: null, source: null, identity: id(identity), good: 0, bad: 0, modulation: null, activeCalls: 0, recording: 0, callsConcluded: 0, mismatch: null, adjacent: [] });
   const sys = (shortName: string, sites: SiteStatus[]): SystemStatus => ({ index: 0, id: 0, key: "", shortName, activeCalls: 0, recording: 0, conventionalOpen: 0, callsConcluded: 0, sites });
   assert.deepEqual(sameOnTheAir(c, []), []);
-  const live = [sys("dcfd", [site("dcfd", { wacn: 0xbee00, sysId: 0x1a2, site: 1 })]), sys("dcfd2", [site("dcfd2", { wacn: 0xbee00, sysId: 0x1a2, site: 2 })])];
-  assert.deepEqual(sameOnTheAir(c, live).map(([a, b]) => [a.shortName, b.shortName]), [["dcfd", "dcfd2"]]);
+  const live = [sys("dcfd", [site("dcfd", 1, { wacn: 0xbee00, sysId: 0x1a2, site: 1 })]), sys("dcfd2", [site("dcfd2", 2, { wacn: 0xbee00, sysId: 0x1a2, site: 2 })])];
+  assert.deepEqual(sameOnTheAir(c, sitesHeard(live)).map(([a, b]) => [a.shortName, b.shortName]), [["dcfd", "dcfd2"]]);
+  // One on another system's control channel says who that is, not who it is.
+  live[1].sites[0].mismatch = "SysID 1A2 (expected 9)";
+  assert.deepEqual(sameOnTheAir(c, sitesHeard(live)), []);
+  assert.deepEqual([networkOf(c.systems[0], sitesHeard(live)).sysId, networkOf(c.systems[1], sitesHeard(live))], [0x1a2, {}]);
 });
 
 test("numberSystems: ids as the recorder gives them, never one used before", () => {

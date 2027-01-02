@@ -7,7 +7,7 @@ use trunk_core::dsp::iq16::I16Scale;
 use crate::kept;
 use trunk_app::config::{edit_names, NameLists, SystemNames};
 use trunk_app::protocol::TalkgroupEdit;
-use trunk_core::trunk::{edit_rows, edit_unit_names, replace_rows, NameRow, NotSaved, Origin, SourceId, SystemId, TalkgroupRow, UnitNameRow};
+use trunk_core::trunk::{edit_rows, edit_unit_names, replace_rows, NameRow, NotSaved, Origin, SourceId, SystemId, TalkgroupRow, UnitNameRow, Callee};
 use trunk_app::saving::Kind;
 use std::collections::VecDeque;
 use std::fs;
@@ -86,13 +86,13 @@ pub enum Out {
     Split { full: Said, listen: Said },
     /// Only for browsers that subscribed to `topic` (see [`trunk_app::stats::Topics`]).
     Topic { topic: String, text: Said },
-    /// Live audio (binary frame) for talkgroup `tg` of the system with id
+    /// Live audio (binary frame) of a call to `to` on the system with id
     /// `system` (the frame carries the system's number this run);
     /// `opus`: the same as a type 3 frame for connections that asked for Opus (none: not made, they
     /// get `frame`; empty: no whole packet yet, they get nothing);
     /// `voice`: its vocoder frames as a `voice` message, sent just before it
     /// to connections listening with `voice` (none: no one is, or analog).
-    Audio { system: SystemId, tg: u32, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
+    Audio { system: SystemId, to: Callee, frame: Vec<u8>, opus: Option<Vec<u8>>, voice: Option<Said> },
     /// The recorder is quitting: every connection is closed, saying so ([`trunk_app::protocol::Closing::Quit`]).
     Quit,
 }
@@ -249,8 +249,8 @@ pub struct Ctx {
     pub products: crate::products::Products,
     /// What's been taken from RadioReference, and what keeps failing ([`crate::radioreference`]).
     pub radioreference: crate::radioreference::Updates,
-    /// The lists of radios asked for as the config's radios on the network change ([`crate::server::apply_config`]).
-    pub radios_asked: crate::newest::Newest,
+    /// The lists of radios being made for every connection with control.
+    pub radios_asked: crate::radio::Listings,
     /// TETRA's speech codec tables: where they're looked for, and what's found there (Setup's and the engine's alike).
     pub tetra_codec: trunk_app::tetra_codec::TetraCodec,
 }
@@ -1906,8 +1906,8 @@ fn deliver(ctx: &Arc<Ctx>, out: &mut Vec<Output>, plugins: Option<&PluginHost>, 
                     p.live(system, &short_name, &audio, voice.as_ref());
                 }
                 let voice = voice.filter(|_| voice_listened).map(|chunk| ToClient::Voice { chunk }.to_json().into());
-                let opus = ctx.opus.frame(audio.system, system, audio.call_id, audio.talkgroup, &audio.samples);
-                let _ = ctx.hub.send(Arc::new(Out::Audio { system, tg: audio.talkgroup, frame: trunk_app::session::audio_frame(&audio), opus, voice }));
+                let opus = ctx.opus.frame(audio.system, system, audio.call_id, audio.callee(), &audio.samples);
+                let _ = ctx.hub.send(Arc::new(Out::Audio { system, to: audio.callee(), frame: trunk_app::session::audio_frame(&audio), opus, voice }));
             }
             Output::Plugin(mut m) => {
                 if let Some(p) = plugins {

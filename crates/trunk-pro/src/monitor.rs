@@ -11,7 +11,7 @@
 //! indexes the recordings folder (`platform.spotlight`).
 
 use trunk_app::protocol::{body, ToClient};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -79,7 +79,7 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
     let (mut cpu, mut temp) = (steady(), steady());
     let mut spool = SpoolWatch::default();
     let spotlight: Arc<Mutex<Option<Value>>> = Default::default();
-    let mut spotlight_for: Option<(String, Instant)> = None;
+    let mut spotlight_for: Option<(Vec<PathBuf>, Instant)> = None;
     let update: Arc<Mutex<UpdateCheck>> = Default::default();
     let mut codec: (Option<Instant>, Value) = (None, Value::Null);
     let sizes: Arc<Mutex<Option<crate::db::store::StoreSizes>>> = Default::default();
@@ -116,9 +116,10 @@ fn run_with(ctx: Arc<Ctx>, mut platform: Platform) {
         if let Some(s) = ctx.spool.lock().unwrap().clone() {
             spool.watch(&ctx, &s, &mut agg, &mut p);
         }
-        if spotlight_for.as_ref().is_none_or(|(d, at)| *d != capture || at.elapsed() >= SPOTLIGHT_EVERY) {
-            spotlight_for = Some((capture.clone(), Instant::now()));
-            crate::spotlight::start(capture.into(), spotlight.clone());
+        let dirs = ctx.folders.recordings.dirs();
+        if spotlight_for.as_ref().is_none_or(|(d, at)| *d != dirs || at.elapsed() >= SPOTLIGHT_EVERY) {
+            spotlight_for = Some((dirs.clone(), Instant::now()));
+            crate::spotlight::start(capture.into(), dirs, spotlight.clone());
         }
         if ctx.config.lock().unwrap().monitor.check_updates {
             if update.lock().unwrap().due(Instant::now()) {

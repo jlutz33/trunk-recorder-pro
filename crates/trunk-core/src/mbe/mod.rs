@@ -985,11 +985,6 @@ impl Decoder {
         }
     }
 
-    /// The voice as `sound` plays it, from the next frame on.
-    pub fn set_sound(&mut self, sound: Sound) {
-        (self.sound, self.synth) = (sound, None);
-    }
-
     /// The frames from here on are played by `profile`.
     fn play_by(&mut self, profile: Profile) {
         if self.profile != profile {

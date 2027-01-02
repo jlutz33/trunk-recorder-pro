@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Plugin SDK 0.28.1** has who a call is to: `unit_to_unit` on `CallRecord` and `CallInfo`, and `callee()` (`Callee::Group` or
+  `Callee::Radio`) to compare and look up calls by, so a private call is not taken for the talkgroup of its number. Code that
+  builds a `CallRecord` or `CallInfo` itself gives it `unit_to_unit: false` or `..Default::default()`; nothing else changes.
+
 - Dashboard: **the graphs stay put as calls start and end.** **Active calls**, **Channels now** and **Channels on this
   source** scroll in a space of one height, also while listening live, and the talkgroups on the air take one line on
   **Overview** and **Radio system**. **Lost calls** is now under the system's graphs.
@@ -21,10 +25,19 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 - **A call says when it's private**: `unit_to_unit` in its JSON, and in the live calls plugins and interfaces are told of, when its
   `talkgroup` is a radio rather than a group. Nothing told plugins so. On TETRA, whose talkgroups and radio IDs are the same size, a
   private call was uploaded to Broadcastify Calls as a talkgroup's. The Broadcastify plugin needs its next version too to leave them out.
-  Private calls on conventional DMR and NXDN channels say so as well, and the radios called are no longer listed among the talkgroups heard.
+  Private calls on conventional P25, DMR and NXDN channels say so as well. On P25 they are now filed under the radio called, not
+  the channel's own number.
 
 ### Fixed
 
+- **A private call is no longer taken for a talkgroup's call.** A system's talkgroups and radios can have the same numbers, and a
+  private call to radio 5004 passed for one on talkgroup 5004. It could go on in that talkgroup's recording when it was given the
+  channel, or be left out as that talkgroup is ignored, and it had its name. The radios called were listed among the talkgroups heard,
+  on Listen, on a radio's page and in what **Share** sends to the directory. Now the dashboard shows the radio called, by name when
+  it's known, and opens its page; and a talkgroup's calls, live or recorded, are its own. On conventional channels, a private call
+  that is answered is one call, as it is on trunked systems.
+- **Level each transmission: a page of one long tone is as loud as the rest** when it's one of the system's signals, or sent as a tone
+  by the radio system. It was held to the level of the speech around it, as a whistle is.
 - **DMR Tier III and Capacity Max: a call's radios are the ones talking** (#536). A site repeats a call's grant while it goes
   on, for radios joining late, and some name the radio that set the call up in every one. Each was taken for a change of talker, so
   the call's list of radios went back and forth about once a second, mostly naming the wrong one, in its JSON, in what plugins are
@@ -37,6 +50,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   frames after the gap go on from those before it: for up to 3 s on P25 Phase 1, and up to 1 s on Phase 2, DMR, NXDN, ProVoice and
   TETRA, trunked and conventional. A talker announced in the gap still starts a new call. Where each site heard something the
   others missed, their copies are still all saved.
+- **P25: a fade no longer costs a decrypted transmission its rest.** When voice the recorder has the key for was lost for more than half a
+  second, what came after the fade could be left out of the call as encrypted, though it was decrypted. So could the rest of a decrypted
+  call cut at `maxCallS`.
+- **Decrypted voice stays marked so after a fade.** What plugins get of the vocoder's frames (`voice.frames`) lost its `decrypted` mark after half a
+  second without voice, so one with **Share decrypted calls** off could be sent some. A fade doesn't divide a voice tap's streams
+  and files any more either, as it doesn't divide the call.
+- **DMR: a clear transmission after an encrypted one is kept though its header wasn't heard.** It was left out of the call as encrypted,
+  whatever the link control in its voice said.
 - **`minTransmissionS` weighs a transmission with a fade in it as one**, so a short piece before or after the fade is kept. Calls on weak sites can be longer.
 - **`lost_frames` counts P25 Phase 1 fades of up to 3 s**; it was 1 s.
 - **ProVoice: with `conversationMode` off, a call ends 1 s after its voice stops**, not half a second, in case it comes back.
@@ -65,6 +86,28 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   they're encrypted, where one that was had marked the rest of the call.
 - **A call's radios are marked encrypted only for their own transmissions** (#547): P25 and DMR say a transmission is encrypted
   before they name its radio, and the one that talked before it was marked.
+- **Adding a system or site you found no longer keeps the others from starting.** Added from **Discovered**, the scan or a system's
+  neighbouring sites, one that no radio reaches beside what's on now has its **Record** off, and the message says so, as conventional
+  channels do. Adding to a system you had switched off no longer switches it on.
+- **Two systems set up on one network: a site found goes to the one that has it.** It was offered as a new site of the first.
+- **Importing a system finds the one you have** for SmartNet, NXDN and TETRA too, by what its sites say on the air, or by a control channel typed
+  a little off. Before, only P25's identity as set, or the exact frequency, was looked at, and the system was added a second time.
+- **A UHF or VHF SmartNet system that's imported no longer gets the 800 MHz band plan**, which put its calls on wrong frequencies. Its card
+  says what to fill in, and its **Record** is off until then. A site added to one you have takes that system's plan.
+- **Two TETRA cells of one network, set up from Discovered, are two sites of one system**, not two systems.
+- **Decode: adding a neighbouring site says which**, not "Added [object Object]".
+- **A site that's on another system's control channel no longer lends it that system's identity**: in which system a voice channel
+  found may be one of, in neighbours' names, and in the offer to make two systems one.
+- **RF: a radio's card says how many voice channels were opened on it this run.** It called them calls, which on a trunked system they
+  aren't: two calls can share a channel.
+- **No false "Can't write to the recordings folder" at startup** when calls go to folders in it, as shares mounted in one locked against
+  writes (#447): it was still checked itself as the recorder started. Folders only a system that's off would use are no longer checked, or made.
+  On macOS, the Spotlight check looks in the folders calls go to as well.
+- **Mac app with its icon in the Dock alone: its menu no longer shows why an earlier Start failed** after recording has started and stopped since.
+- **A search for radios isn't lost** when the config changes or a SoapyRemote server is found during it, and an older list of radios no longer
+  takes a newer one's place.
+- **Temporary files left when the recorder was killed in the middle of saving** (`.config.json.….tmp` and the like, beside the config) are
+  deleted at the next start, once they're an hour old.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 

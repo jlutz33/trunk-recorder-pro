@@ -233,18 +233,20 @@ const FIXED: [(&str, Bandplan); 4] = [
     ("900", Bandplan::B900),
 ];
 
-/// The fixed plan of a site on control channels `ccs_hz`, said to be rebanded or a splinter one (as RadioReference
-/// says it of an 800 MHz site): its name. None: on another band, whose plan is its own (the survey learns it).
-pub fn fixed_plan(ccs_hz: &[f64], rebanded: bool, splinter: bool) -> Option<&'static str> {
+/// The plan a site on control channels `ccs_hz` is set up with before its own is learned, as the config names it: its
+/// band's fixed one, said to be rebanded or a splinter one (as RadioReference says it of an 800 MHz site); on another
+/// band "400_custom", a plan of its own, whose numbers are to be filled in (or the survey learns them). With no
+/// control channel to tell by, the config's default.
+pub fn usual_plan(ccs_hz: &[f64], rebanded: bool, splinter: bool) -> &'static str {
     let on = |lo: f64, hi: f64| ccs_hz.iter().any(|f| (lo..hi).contains(f));
-    let plan = if on(851e6, 870e6) {
+    let plan = if ccs_hz.is_empty() || on(851e6, 870e6) {
         Bandplan::B800 { rebanded, splinter: splinter && !rebanded }
     } else if on(935e6, 941e6) {
         Bandplan::B900
     } else {
-        return None;
+        return "400_custom";
     };
-    FIXED.into_iter().find(|(_, p)| *p == plan).map(|(name, _)| name)
+    FIXED.into_iter().find(|(_, p)| *p == plan).map_or("800_standard", |(name, _)| name)
 }
 
 /// Turn a fit into a plan: one of the fixed 800 / 900 plans when every
@@ -288,10 +290,11 @@ mod tests {
     }
 
     #[test]
-    fn a_fixed_plan_by_its_band() {
-        assert_eq!([(false, false), (true, false), (false, true), (true, true)].map(|(r, s)| fixed_plan(&[855_462_500.0], r, s)), [Some("800_standard"), Some("800_reband"), Some("800_splinter"), Some("800_reband")]);
-        assert_eq!(fixed_plan(&[935_500_000.0], false, false), Some("900"));
-        assert_eq!([fixed_plan(&[460e6], true, false), fixed_plan(&[], false, false)], [None, None]);
+    fn a_plan_by_its_band() {
+        assert_eq!([(false, false), (true, false), (false, true), (true, true)].map(|(r, s)| usual_plan(&[855_462_500.0], r, s)), ["800_standard", "800_reband", "800_splinter", "800_reband"]);
+        assert_eq!(usual_plan(&[935_500_000.0], false, false), "900");
+        assert_eq!([&[460e6], &[155e6], &[496_437_500.0]].map(|ccs| usual_plan(ccs, true, false)), ["400_custom"; 3], "a plan of its own");
+        assert_eq!(usual_plan(&[], false, false), "800_standard");
         for (name, plan) in FIXED {
             assert_eq!(Bandplan::from_config(name, 0.0, 0.0, 0, 0.0), Ok(plan), "the config reads {name} as it");
         }

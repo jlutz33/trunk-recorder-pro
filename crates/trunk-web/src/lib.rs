@@ -151,6 +151,7 @@ fn to_js(out: &mut Vec<Output>, history: &mut History) -> Array {
                 set(&obj, "t", "audio");
                 set(&obj, "systemId", system.0);
                 set(&obj, "tg", audio.talkgroup);
+                set(&obj, "unitToUnit", audio.unit_to_unit);
                 set(&obj, "frame", Uint8Array::from(trunk_app::session::audio_frame(&audio).as_slice()));
             }
             // (No frame capture in the browser: the setting is desktop-only.)

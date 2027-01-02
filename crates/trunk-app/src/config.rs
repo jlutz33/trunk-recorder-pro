@@ -1803,6 +1803,12 @@ impl KindInfo {
     pub fn site_lock(self) -> impl Iterator<Item = IdField> {
         self.site_fields.iter().copied().filter(|f| !f.own_field())
     }
+
+    /// Those of them that say whose network a site is on (P25: WACN and System ID; SmartNet and NXDN: System ID; DMR:
+    /// network; TETRA: MCC and network). None: this kind's sites don't say (EDACS, LTR).
+    pub fn network(self) -> impl Iterator<Item = IdField> {
+        self.site_lock().filter(|f| f.of_network())
+    }
 }
 
 choice! {
@@ -4554,8 +4560,8 @@ impl Config {
 
     /// The trunked system a voice channel found on the air may be one of (`ours` says whose it is when it's set up):
     /// of its kind, in its band, with the code one of its sites sends (its NAC, colour code or RAN), as set or as
-    /// `heard` by the running recorder.
-    pub fn maybe_of(&self, r: &Reading, heard: &BTreeMap<SystemId, Vec<SiteIdentity>>) -> Option<&System> {
+    /// `heard` by the running recorder (what its sites say of themselves).
+    pub fn maybe_of(&self, r: &Reading, heard: &BTreeMap<SiteId, SiteIdentity>) -> Option<&System> {
         /// Near enough to one of a system's frequencies to be in its band, Hz.
         const BAND_HZ: f64 = 15e6;
         let (kind, false) = r.kind.system()? else { return None };
@@ -4572,7 +4578,7 @@ impl Config {
         its?;
         self.systems.iter().filter(|sys| Sdk::from(sys.kind) == kind).find(|sys| {
             let near = sys.sites.iter().any(|s| s.followed_hz(sys).into_iter().chain(s.voice_hz(sys)).any(|f| (f - r.freq_hz).abs() < BAND_HZ));
-            near && (sys.sites.iter().any(|s| set(s).contains(&its)) || heard.get(&sys.id).is_some_and(|ids| ids.iter().any(|x| of(x) == its)))
+            near && sys.sites.iter().any(|s| set(s).contains(&its) || heard.get(&s.id).is_some_and(|x| of(x) == its))
         })
     }
 
@@ -5351,9 +5357,10 @@ fn system_kinds_ts() -> String {
         let i = k.info();
         let fields: Vec<String> = i.site_fields.iter().copied().map(field).collect();
         let lock: Vec<String> = i.site_lock().map(field).collect();
+        let network: Vec<String> = i.network().map(|f| format!("\"{}\"", f.key())).collect();
         ts += &format!(
-            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, codecs: [{}], shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}] }},\n",
-            k.name(), i.label, i.choice, i.watched, codecs(i.codecs), i.shareable, i.listen_s, fields.join(", "), lock.join(", ")
+            "  {}: {{ label: \"{}\", choice: \"{}\", watched: {}, codecs: [{}], shareable: {}, listenS: {}, siteFields: [{}], siteLock: [{}], network: [{}] }},\n",
+            k.name(), i.label, i.choice, i.watched, codecs(i.codecs), i.shareable, i.listen_s, fields.join(", "), lock.join(", "), network.join(", ")
         );
     }
     ts += "} as const;\n\nexport type SystemKind = keyof typeof SYSTEM_KINDS;\n";
@@ -5423,7 +5430,7 @@ mod tests {
         assert_eq!(maybe(&read(154e6, "nxdn", serde_json::json!({ "nxdn": { "rate": "nxdn96", "ran": 5, "system": null, "site": null } })), &none).as_deref(), Some("nxdn"));
         let p25 = |kind| read(853e6, kind, serde_json::json!({ "identity": { "nac": 0x293 } }));
         assert_eq!(maybe(&p25("p25"), &none), None);
-        let heard = BTreeMap::from([(c.systems[0].id, vec![SiteIdentity { nac: Some(0x293), ..Default::default() }])]);
+        let heard = BTreeMap::from([(c.systems[0].sites[0].id, SiteIdentity { nac: Some(0x293), ..Default::default() })]);
         assert_eq!([p25("p25"), p25("control"), p25("fm")].map(|r| maybe(&r, &heard)), [Some("p25".into()), None, None]);
     }
 

@@ -108,8 +108,8 @@ pub const TABLES: &[Table] = &[
     // them: what everything else is kept by, so a rename orphans nothing. A
     // system gone from the config keeps its row (its calls still have a name).
     Table { name: "systems", cols: &[col("id", BigInt), col("short_name", Text), col("kind", Text)], key: &["id"] },
-    // A call mirrored once (`row.rs`): the record's fields, typed; the lists
-    // nothing queries in `detail`; its radios in `call_transmissions`.
+    // A call mirrored once (`row.rs`): the record's fields, typed; the lists,
+    // which no index is on, in `detail` (and that it's a private call); its radios in `call_transmissions`.
     Table {
         name: "calls",
         cols: &[

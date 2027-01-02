@@ -3,8 +3,8 @@
 
 import { useState } from "react";
 import { Fig } from "./charts.tsx";
-import { formatMhz, sameSignal, SYSTEM_KINDS } from "./config.ts";
-import { addFoundChannel, addFoundSite, downloadText, foundChannel, foundHz, foundPlace, foundSites, heardHz, ignoreFound, licenseeName, newFound, setNotice, siteHome, siteHz, surveyListen, updateConfig, useApp, type Added, type FoundPlace, type FoundSite } from "./controller.ts";
+import { formatMhz, sameSignal, sitesHeard, SYSTEM_KINDS } from "./config.ts";
+import { addFoundChannel, addFoundSite, downloadText, foundChannel, foundHz, foundPlace, foundSites, heardHz, ignoreFound, licenseeName, newFound, sayAdded, siteHome, siteHz, surveyListen, updateConfig, useApp, type Added, type FoundPlace, type FoundSite } from "./controller.ts";
 import { ago, csvFile, hex, dateAt, isoAt } from "./fmt.ts";
 import { IdentifyBar, LicenseCell, licensesOn } from "./Identify.tsx";
 import { conventionalHeld } from "./cards.ts";
@@ -134,6 +134,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
     last: { by: (f) => f.lastMs, first: "down" },
     licensed: { by: (f) => licenseeWords([f]) },
   };
+  const heard = sitesHeard(s.status?.systems ?? []);
   const isChannel = (f: FoundSignal) => signalSystem(f.kind)?.control === false;
   const addable = rest.some((f) => isChannel(f) && !ownerOf(c, foundHz(f)));
   const siteTable = useSortedRows(systems, siteColumns, { start: { column: "mhz", way: "up" }, id: siteId, top: (x) => x.signals.some(isSought), list: shown });
@@ -148,9 +149,9 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
   const heardAt = (f: FoundSignal) => (sv.stage !== "idle" && canListen(f) ? sv.candidates.find((x) => sameSignal(heardHz(x), f.freqHz))?.freqHz : undefined);
   const listening = sv.stage === "idle" ? null : (sv.monitor?.freqHz ?? null);
   const setUp = (x: FoundSite, own: boolean) => {
-    const { name, at } = addFoundSite(x);
-    setNotice(`Added ${siteHz(x).map((hz) => formatMhz(hz)).join(", ")} MHz to ${name}.`);
-    if (at) props.onSetUp(at, own);
+    const added = addFoundSite(x);
+    sayAdded(added);
+    if (added.at) props.onSetUp(added.at, own);
   };
   // (One gone since, or read from a file now: where each belongs.)
   const chosen = conventionalHeld(c, addTo);
@@ -282,7 +283,7 @@ export function FoundPanel(props: { c: Config; onSetUp: (at: NonNullable<Added["
               <tbody {...table.body}>
                 {table.rows.map((f) => {
                   const own = ownerOf(c, foundHz(f));
-                  const trunk = own ? undefined : maybeOf(c, s.status?.systems ?? [], f);
+                  const trunk = own ? undefined : maybeOf(c, heard, f);
                   const mine = soughtOn(sought, f.freqHz);
                   return (
                     <tr key={f.freqHz} className={mine ? "sought" : undefined}>

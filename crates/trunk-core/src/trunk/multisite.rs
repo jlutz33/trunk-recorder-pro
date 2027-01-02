@@ -31,7 +31,7 @@ use std::collections::HashMap;
 
 use trunk_recorder_plugin::{CallCopy, CopyFate, NotSaved};
 
-use super::calls::{Call, CallId};
+use super::calls::{Call, Callee, CallId};
 use super::engine::Event;
 use super::recorded::Recorded;
 use super::tally::FrameCount;
@@ -47,17 +47,16 @@ const LEAD_HOLD_S: f64 = 0.5;
 /// another call's copies that may hold them ([`MultiSite::conclude`]).
 pub const SAVE_WAIT_S: f64 = 30.0;
 
-/// What live audio is one site at a time for: a system's talkgroup, or the radio called.
+/// What calls are copies of one by, and live audio is one site at a time for: a system's talkgroup, or the radio called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LiveKey {
     system: u16,
-    talkgroup: u32,
-    unit_to_unit: bool,
+    to: Callee,
 }
 
 impl LiveKey {
     pub fn of(c: &Call) -> LiveKey {
-        LiveKey { system: c.system, talkgroup: c.talkgroup, unit_to_unit: c.unit_to_unit }
+        LiveKey { system: c.system, to: c.callee() }
     }
 }
 
@@ -197,7 +196,7 @@ impl Kept {
             h.voice.iter().all(|&s| self.stretches.iter().any(|k| k.holds_within(s, AUDIO_SLACK_S)))
         };
         a.site != b.site
-            && (a.system, a.talkgroup, a.unit_to_unit) == (b.system, b.talkgroup, b.unit_to_unit)
+            && LiveKey::of(a) == LiveKey::of(b)
             && same
             && self.clean_s >= h.clean_s() * PREFERRED_SHARE
     }
@@ -433,7 +432,7 @@ impl Conversation {
     /// never chain one into the next.
     fn takes(&self, c: &Call) -> bool {
         self.members.iter().all(|m| m.call.site != c.site)
-            && self.members.iter().any(|m| m.open && m.call.system == c.system && m.call.talkgroup == c.talkgroup && m.call.unit_to_unit == c.unit_to_unit && Span::of(&m.call).starts_with(Span::of(c)))
+            && self.members.iter().any(|m| m.open && LiveKey::of(&m.call) == LiveKey::of(c) && Span::of(&m.call).starts_with(Span::of(c)))
     }
 
     /// The copy that speaks for the call: the first still going that's
@@ -1093,7 +1092,7 @@ mod tests {
     }
 
     fn key(system: u16, talkgroup: u32) -> LiveKey {
-        LiveKey { system, talkgroup, unit_to_unit: false }
+        LiveKey { system, to: Callee::Group(talkgroup) }
     }
 
     #[test]
@@ -1107,7 +1106,7 @@ mod tests {
         assert!(!m.audio_lead(tg, 0, 1.0));
         assert!(m.audio_lead(key(0, 102), 0, 1.0), "another talkgroup");
         assert!(m.audio_lead(key(1, 101), 0, 1.0), "another system");
-        assert!(m.audio_lead(LiveKey { unit_to_unit: true, ..tg }, 0, 1.0), "a call to a radio of that number");
+        assert!(m.audio_lead(LiveKey { to: Callee::Radio(tg.to.number()), ..tg }, 0, 1.0), "a call to a radio of that number");
     }
 
     /// Issue 151: one site keeps one long call while another ends its call and starts a new one.

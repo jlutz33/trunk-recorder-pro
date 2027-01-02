@@ -32,7 +32,7 @@ use trunk_core::metrics::{system_key, Device, Scoped, Sink};
 use trunk_core::dsp::inband::signal::{Heard, Signal};
 use trunk_core::finder::{self, Want};
 use trunk_core::identify::{same_signal, SAME_SIGNAL_HZ};
-use trunk_core::trunk::{CallId, Engine, Event, NotRecorded, SiteId, SourceId, SystemId};
+use trunk_core::trunk::{Callee, CallId, Engine, Event, NotRecorded, SiteId, SourceId, SystemId};
 use trunk_recorder_plugin::{Topic, UnitEvent};
 
 use crate::config::Config;
@@ -346,7 +346,7 @@ impl NameBook {
 
     /// The signals of `system` a pattern heard on talkgroup `tg` is (their ids).
     pub fn signals(&self, system: SystemId, h: &Heard, tg: u32) -> Vec<String> {
-        self.signals.get(&system).map_or_else(Vec::new, |v| v.iter().filter(|s| s.matches_heard(h, tg)).map(|s| s.id.clone()).collect())
+        self.signals.get(&system).map_or_else(Vec::new, |v| v.iter().filter(|s| s.matches_heard(h, Callee::Group(tg))).map(|s| s.id.clone()).collect())
     }
 
     /// System `system`'s talker aliases, from their CSV (as saved).
@@ -651,9 +651,9 @@ impl Stats {
                     let alias = engine.unit_alias(c.system, u).unwrap_or_default();
                     self.emit(MonitorEvent::UnitFirstSeen { system: name.to_string(), unit: u, alias }, out);
                 }
-                if self.shared.monitor.lock().unwrap().wants_frequent() {
+                if let Some(talkgroup) = c.callee().group().filter(|_| self.shared.monitor.lock().unwrap().wants_frequent()) {
                     let units = c.sources.iter().map(|s| s.src).collect();
-                    self.emit(MonitorEvent::TgActive { system: name.to_string(), talkgroup: c.talkgroup, units }, out);
+                    self.emit(MonitorEvent::TgActive { system: name.to_string(), talkgroup, units }, out);
                 }
             }
             Event::CopyEnd(c) => {
@@ -687,7 +687,7 @@ impl Stats {
                 }
                 if self.shared.monitor.lock().unwrap().wants_frequent() {
                     for s in &c.sources {
-                        self.emit(MonitorEvent::UnitActive { system: name.to_string(), unit: s.src, talkgroup: c.talkgroup }, out);
+                        self.emit(MonitorEvent::UnitActive { system: name.to_string(), unit: s.src, talkgroup: c.callee().group() }, out);
                     }
                 }
             }

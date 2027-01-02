@@ -13,6 +13,7 @@ import {
   can,
   applySurvey,
   addFoundSite,
+  recordIt,
   dismissError,
   findRadios,
   heardHz,
@@ -1054,7 +1055,7 @@ interface Chan {
   weight: number;
 }
 
-function CoverageStep(props: { c: Config; found: Found | null; onNext: () => void; onBack: () => void }) {
+export function CoverageStep(props: { c: Config; found: Found | null; onNext: () => void; onBack: () => void }) {
   const { c, found } = props;
   const sys = found ? heldIn(c.systems, found.system) : undefined;
   const ccs = sys?.sites.flatMap((x) => x.controlChannelsHz) ?? [];
@@ -1091,6 +1092,9 @@ function CoverageStep(props: { c: Config; found: Found | null; onNext: () => voi
       centers.forEach((ctr, k) => {
         if (ctr !== null && x.sources[k]) x.sources[k].centerHz = ctr;
       });
+      // (Left off when it was added, if the radios didn't reach it then: now they're over it.)
+      const its = x.systems.find((y) => y.shortName === sys.shortName);
+      if (its) recordIt(x, its);
     });
     props.onNext();
   };

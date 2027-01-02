@@ -388,7 +388,7 @@ impl Interfaces {
         let cat = self.shelf.catalog(false);
         let shot = cat.index.interfaces.iter().flat_map(|l| &l.screenshots).find(|s| s.sha256 == sha).ok_or("no listing has that screenshot")?;
         let mime = image_type(&shot.url).ok_or("not a picture")?;
-        let cache = crate::paths::data_dir().join("interface-screenshots").join(&sha);
+        let cache = crate::paths::interface_screenshots().join(&sha);
         if let Ok(data) = std::fs::read(&cache) {
             if crate::toolkit::sha256_hex(&data) == sha {
                 return Ok((data, mime));

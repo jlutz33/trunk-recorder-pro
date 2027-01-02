@@ -6,18 +6,19 @@
 use crate::trunk::Flags;
 use super::alias::{self, Assembler};
 use super::burst::{Burst, Framer};
-use super::slot::{Channel, LcFrom, SlotEvent};
+use super::slot::{Channel, Lc, LcFrom, SlotEvent};
 use crate::dsp::Symbol;
-use crate::mbe::{self, Kind, FRAME_SAMPLES};
-use crate::trunk::frames::{Codec, VoiceFrame, VoiceGaps};
+use crate::mbe;
+use crate::trunk::frames::{Codec, VoiceGaps};
 use crate::trunk::taps::{AirFrame, Tap, TapPiece, TapSet};
+use crate::trunk::vocoder::{Sent, Vocoder};
 use crate::trunk::voice::TrackerOut;
 
 /// A voice burst carries 60 ms of one slot's speech.
 pub const VOICE_BURST_S: f64 = 0.06;
 
 struct Slot {
-    dec: mbe::Decoder,
+    dec: Vocoder,
     talkgroup: Option<u32>,
     source: Option<u32>,
     group: bool,
@@ -25,6 +26,11 @@ struct Slot {
     /// The transmission's privacy indicator header, once heard: algorithm, key, IV.
     privacy: Option<(u8, u8, [u8; 4])>,
     emergency: bool,
+    /// The transmission itself has said whether it's encrypted: until it does, the above is the last one's
+    /// (its terminator lost in a fade), and its first link control overrules it, a header or not.
+    said: bool,
+    /// Voice heard since the last header: another header begins another transmission.
+    begun: bool,
     /// The talker alias being put together, and when voice LC last named the talker for alias/GPS attribution.
     alias: Assembler,
     lc_s: f64,
@@ -36,19 +42,41 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(seed: u32) -> Self {
-        Slot { dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Sound::default()), talkgroup: None, source: None, group: true, encrypted: false, privacy: None, emergency: false, alias: Assembler::default(), lc_s: f64::NEG_INFINITY, voiced: false, gaps: VoiceGaps::default(), pos: None }
+    fn new(seed: u32, sound: mbe::Sound) -> Self {
+        Slot { dec: Vocoder::new(mbe::lcg(seed), sound), talkgroup: None, source: None, group: true, encrypted: false, privacy: None, emergency: false, said: false, begun: false, alias: Assembler::default(), lc_s: f64::NEG_INFINITY, voiced: false, gaps: VoiceGaps::default(), pos: None }
     }
 
     /// A voice burst at `t`, `pos` of its superframe as decoded: the voice frames before it that never arrived.
     /// Only a superframe's first burst is sure of its place (its sync says it; the others' are counted on from
     /// the last burst decoded, whatever was missed since): where that isn't when one was due, it is another
-    /// transmission's, its start not heard.
+    /// transmission's, its start not heard, and what the last one said is not its own.
     fn lost(&mut self, t: f64, pos: Option<u8>) -> u32 {
         let n = self.gaps.block(t, VOICE_BURST_S);
-        let due = self.pos.map(|p| ((p as u32 + n + 1) % 6) as u8);
+        let due = self.pos.map(|p| ((p as u32 + n.unwrap_or(0) + 1) % 6) as u8);
         self.pos = if pos == Some(0) { pos } else { due.or(pos) };
-        if due.is_some() && due != self.pos { 0 } else { 3 * n }
+        let n = n.filter(|_| due.is_none() || due == self.pos);
+        if n.is_none() && std::mem::replace(&mut self.begun, true) {
+            self.said = false;
+        }
+        3 * n.unwrap_or(0)
+    }
+
+    /// Voice link control for radio `src` came. Whether that makes the voice clear, not having been said to be.
+    fn options(&mut self, lc: &Lc, from: LcFrom) -> bool {
+        let header = from == LcFrom::Header;
+        // (Linked Capacity Plus headers name radio 0.)
+        let another = self.source.is_some_and(|s| s != 0 && lc.source() != 0 && s != lc.source());
+        if !self.said || another || (header && self.begun) {
+            (self.said, self.privacy, self.emergency) = (false, None, false);
+        }
+        let first = !std::mem::replace(&mut self.said, true);
+        // (A privacy header says it's encrypted, whatever link control repeated after it does.)
+        let was = std::mem::replace(&mut self.encrypted, lc.encrypted() || self.privacy.is_some());
+        self.emergency = lc.emergency() || (self.emergency && !header);
+        if header {
+            self.begun = false;
+        }
+        !self.encrypted && (header || was || first)
     }
 }
 
@@ -67,29 +95,19 @@ pub struct DmrVoice {
     ev: Vec<(u8, SlotEvent)>,
     /// The taps on: [`Tap::VoiceAir`] is this decoder's.
     pub taps: TapSet,
-    /// Voice codewords / those not synthesized as sent, over the carrier's life.
-    pub frames: u64,
-    pub bad_frames: u64,
 }
 
 impl DmrVoice {
-    pub fn new(seed: u32) -> Self {
+    /// Its decoded voice as `sound` plays it.
+    pub fn new(seed: u32, sound: mbe::Sound) -> Self {
         DmrVoice {
             framer: Framer::new(),
             chan: Channel::default(),
-            slots: [Slot::new(seed), Slot::new(seed ^ 0x5a5a_5a5a)],
+            slots: [Slot::new(seed, sound), Slot::new(seed ^ 0x5a5a_5a5a, sound)],
             bursts: Vec::new(),
             ev: Vec::new(),
             taps: TapSet::NONE,
-            frames: 0,
-            bad_frames: 0,
         }
-    }
-
-    /// Its decoded voice as `sound` plays it.
-    pub fn sounding(mut self, sound: mbe::Sound) -> Self {
-        self.slots.iter_mut().for_each(|s| s.dec.set_sound(sound));
-        self
     }
 
     /// With `taps` on.
@@ -139,6 +157,8 @@ impl DmrVoice {
         if !matches!(e, SlotEvent::Voice { .. } | SlotEvent::Lc { from: LcFrom::Embedded, .. } | SlotEvent::Slco(_) | SlotEvent::Packet(_)) {
             s.gaps.over();
             s.pos = None;
+            // (One that fails its check may be a voice burst misread: no sign of another transmission.)
+            s.begun &= !matches!(e, SlotEvent::Data { ok: false, .. });
         }
         match e {
             SlotEvent::Packet(p) => {
@@ -167,45 +187,36 @@ impl DmrVoice {
                     s.encrypted = false;
                     s.privacy = None;
                     s.emergency = false;
+                    (s.said, s.begun) = (false, false);
                     return;
                 }
                 let Some(group) = lc.voice_user() else { return };
                 let (tg, src) = (lc.target(), lc.source());
-                let fresh = s.talkgroup != Some(tg) || s.source != Some(src) || s.encrypted != lc.encrypted() || s.emergency != lc.emergency();
+                let was = (s.talkgroup, s.source, s.encrypted, s.emergency);
                 if s.source != Some(src) {
                     // Another talker: the alias heard so far isn't its.
                     s.alias.reset();
                 }
                 s.lc_s = t;
+                if s.options(&lc, from) {
+                    push(TrackerOut::Clear);
+                }
                 s.talkgroup = Some(tg);
                 s.group = group;
                 s.source = Some(src);
-                if from == LcFrom::Header {
-                    // A new transmission: what an earlier one was (its
-                    // terminator lost in a fade) doesn't carry over.
-                    s.encrypted = lc.encrypted();
-                    // (After a privacy header, one repeated that doesn't say so isn't believed.)
-                    if s.privacy.take().is_none() && !s.encrypted {
-                        push(TrackerOut::Clear);
-                    }
-                    s.emergency = lc.emergency();
-                } else {
-                    s.encrypted |= lc.encrypted();
-                    s.emergency |= lc.emergency();
-                }
-                if fresh {
+                if was != (s.talkgroup, s.source, s.encrypted, s.emergency) {
                     push(TrackerOut::Info { source: (src != 0).then_some(src), flags: Flags { emergency: s.emergency, encrypted: s.encrypted, ..Default::default() } });
                 }
             }
             SlotEvent::Privacy { alg, key, iv } => {
                 s.privacy = Some((alg, key, iv));
+                (s.said, s.begun) = (true, false);
                 if !s.encrypted {
                     s.encrypted = true;
                     push(TrackerOut::Info { source: s.source.filter(|&u| u != 0), flags: Flags { emergency: s.emergency, encrypted: true, ..Default::default() } });
                 }
             }
             SlotEvent::Voice { frame, air, pos, k } => {
-                self.frames += 1;
                 s.voiced = true;
                 let lost = if k == 0 { s.lost(t, pos) } else { 0 };
                 if pos == Some(0) && s.source.is_none() {
@@ -223,19 +234,12 @@ impl DmrVoice {
                         mi: s.privacy.map(|p| AirFrame::hex(&p.2)),
                         ..Default::default()
                     };
-                    push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Ambe, &frame.bits, &note)));
+                    push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Ambe, &frame.bits, &note).after(lost)));
                 }
                 if s.encrypted {
                     return;
                 }
-                let mut buf = [0f32; FRAME_SAMPLES];
-                let kind = s.dec.ambe(&frame.bits, frame.errs, &mut buf);
-                if !matches!(kind, Kind::Voice | Kind::Tone) {
-                    self.bad_frames += 1;
-                }
-                mbe::to_limited(&mut buf);
-                let vf = VoiceFrame { codec: Codec::Ambe, bits: frame.bits.to_vec(), e0: 0, errs: frame.errs, erased: false, kind, tone: s.dec.tone_played(kind), lost: Some(lost), air: Some(air) };
-                push(TrackerOut::Audio(buf.to_vec(), vf));
+                push(s.dec.ambe(&frame.bits, Sent { errs: frame.errs, lost, air, ..Default::default() }));
             }
             _ => {}
         }
@@ -245,7 +249,7 @@ impl DmrVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dmr::slot::{Lc, FID_MOTOROLA};
+    use crate::dmr::slot::FID_MOTOROLA;
 
     /// Slot 1's voice frames heard and lost of six superframes (108 frames), with its IQ silent from `silent.0`
     /// to `silent.1` (s), and the symbols received from `cut.0` to `cut.1` left out. The other slot idles
@@ -257,7 +261,7 @@ mod tests {
         let tx = Tx { cc: 5, slot: 1, talkgroup: 4321, source: 98765, superframes: 6, idle_before: 20, idle_after: 20, csbks: vec![], mobile: false };
         let mut iq = modulate(&dibits(&tx), rate, 0.0, 1.0, &mut 0.0);
         iq[(silent.0 * rate) as usize..(silent.1 * rate) as usize].fill(Default::default());
-        let (mut rx, mut syms, mut v, mut out) = (crate::dsp::c4fm::C4fm::dmr(rate), Vec::new(), DmrVoice::new(1), Vec::new());
+        let (mut rx, mut syms, mut v, mut out) = (crate::dsp::c4fm::C4fm::dmr(rate), Vec::new(), DmrVoice::new(1, mbe::Sound::default()), Vec::new());
         rx.push(&iq, &mut syms);
         syms.retain(|s| !(cut.0..cut.1).contains(&(s.sample / rate)));
         v.push(&syms, 0.0, rate, &mut out);
@@ -287,7 +291,7 @@ mod tests {
     fn frames_arent_lost_between_transmissions() {
         let voice = |pos| SlotEvent::Voice { frame: crate::ambe::AmbeFrame { bits: [0; 49], errs: 0, word_errs: [0, 0] }, air: Default::default(), pos, k: 0 };
         let lost = |then: &[(f64, SlotEvent)]| {
-            let (mut v, mut out) = (DmrVoice::new(1), Vec::new());
+            let (mut v, mut out) = (DmrVoice::new(1, mbe::Sound::default()), Vec::new());
             v.event(0, voice(Some(1)), 0.0, &mut out);
             for (t, e) in then {
                 v.event(0, e.clone(), *t, &mut out);
@@ -313,7 +317,7 @@ mod tests {
     /// clear one on the same slot: the clear one is not taken for encrypted.
     #[test]
     fn a_new_transmission_starts_clear() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         v.event(0, SlotEvent::Lc { lc: lc(0, 0, true), from: LcFrom::Header }, 0.0, &mut out);
         assert!(v.slots[0].encrypted);
@@ -326,7 +330,7 @@ mod tests {
 
     #[test]
     fn gps_belongs_to_a_recent_talker_on_its_slot() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         let gps = Lc([8, 0x68, 1, 0x80, 0, 0, 0x40, 0, 0]); // 45 N, 90 W
         let report = SlotEvent::Lc { lc: gps, from: LcFrom::Embedded };
@@ -374,7 +378,7 @@ mod tests {
     /// once: not again as it repeats through the hang time, nor with no voice before it.
     #[test]
     fn a_terminator_after_voice_ends_the_transmission_once() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         let ended = |out: &[Out]| out.iter().filter(|o| matches!(o.out, TrackerOut::Ended)).count();
         let term = SlotEvent::Lc { lc: lc(0, 0, false), from: LcFrom::Terminator };
@@ -393,7 +397,7 @@ mod tests {
     /// 0x20 bit. It is still a clear call, group (0x20) or private (0x23).
     #[test]
     fn restricted_access_link_control_is_a_clear_call() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         v.event(0, SlotEvent::Lc { lc: lc(0, FID_MOTOROLA, false), from: LcFrom::Header }, 0.0, &mut out);
         v.event(0, SlotEvent::Lc { lc: lc(0x20, FID_MOTOROLA, false), from: LcFrom::Embedded }, 0.4, &mut out);
@@ -408,7 +412,7 @@ mod tests {
 
     #[test]
     fn complete_alias_reaches_existing_unit_name_path_without_changing_privacy() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         // XPT voice LC as the channel hands it on: 16-bit IDs.
         v.event(0, SlotEvent::Lc { lc: crate::dmr::Lc([0, 0x68, 0, 0, 0, 149, 0, 0x13, 0x8e]), from: LcFrom::Header }, 0.0, &mut out);
@@ -425,7 +429,7 @@ mod tests {
 
     #[test]
     fn gps_interleaved_with_an_alias_preserves_both() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         v.event(0, SlotEvent::Lc { lc: lc(0, 0x68, true), from: LcFrom::Header }, 0.0, &mut out);
         for (i, raw) in [
@@ -447,7 +451,7 @@ mod tests {
         let ms = [Lc([4, FID_HYTERA, 0x50, 0x44, 0x45, 0x53, 0x4b, 0x20, 0x31]), Lc([5, FID_HYTERA, 0x32, 0x33, 0, 0, 0, 0, 0])];
         let voice = |src: u8, enc: bool| Lc([0, FID_HYTERA, if enc { 0x40 } else { 0 }, 0, 0, 149, 0, 0x13, src]);
         let names = |out: &[Out]| out.iter().filter_map(|o| match &o.out { TrackerOut::Alias(a) => Some((o.slot, a.unit, a.alias.clone())), _ => None }).collect::<Vec<_>>();
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         v.event(0, SlotEvent::Lc { lc: voice(0x8e, true), from: LcFrom::Header }, 0.0, &mut out);
         v.event(1, SlotEvent::Lc { lc: voice(0x8f, false), from: LcFrom::Header }, 0.0, &mut out);
@@ -472,7 +476,7 @@ mod tests {
     /// what the air has said of its encryption: an encrypted one too, which is never vocoded.
     #[test]
     fn the_air_tap_gives_each_frame_clear_or_encrypted() {
-        let mut v = DmrVoice { taps: TapSet::of([Tap::VoiceAir]), ..DmrVoice::new(1) };
+        let mut v = DmrVoice { taps: TapSet::of([Tap::VoiceAir]), ..DmrVoice::new(1, mbe::Sound::default()) };
         let mut out = Vec::new();
         let bits: [u8; 49] = std::array::from_fn(|i| (i % 3 == 0) as u8);
         let voice = |pos, k| SlotEvent::Voice { frame: crate::ambe::AmbeFrame { bits, errs: 1, word_errs: [1, 0] }, air: Default::default(), pos, k };
@@ -511,7 +515,7 @@ mod tests {
         v.event(1, voice(Some(0), 0), 2.1, &mut out);
         assert_eq!(air(&out)[0].1.algid, None);
         // Untapped, nothing more comes out.
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         out.clear();
         v.event(1, voice(Some(0), 0), 0.0, &mut out);
         assert!(!out.iter().any(|o| matches!(o.out, TrackerOut::Tap(_))));
@@ -521,7 +525,7 @@ mod tests {
     /// (#547); not one of an encrypted transmission, whether link control or a privacy header says so.
     #[test]
     fn a_clear_header_is_told() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let mut told = |e: SlotEvent, t: f64| {
             let mut out = Vec::new();
             v.event(0, e, t, &mut out);
@@ -537,9 +541,43 @@ mod tests {
         assert!(!told(head(false), 2.2).0);
     }
 
+    /// Its header missed, a clear transmission after an encrypted one is told of by the link control in its voice,
+    /// once, whether the encrypted one's terminator was heard or not; one whose privacy header was heard isn't.
+    #[test]
+    fn a_clear_transmission_is_told_without_its_header() {
+        let voice = |pos| SlotEvent::Voice { frame: crate::ambe::AmbeFrame { bits: [0; 49], errs: 0, word_errs: [0, 0] }, air: Default::default(), pos: Some(pos), k: 0 };
+        let said = |enc, from| SlotEvent::Lc { lc: lc(0, 0, enc), from };
+        let (head, end, within) = (LcFrom::Header, LcFrom::Terminator, LcFrom::Embedded);
+        let clears = |ended: bool, privacy: bool| {
+            let mut v = DmrVoice::new(1, mbe::Sound::default());
+            let mut out = Vec::new();
+            v.event(0, said(true, head), 0.0, &mut out);
+            v.event(0, SlotEvent::Privacy { alg: 1, key: 1, iv: [1; 4] }, 0.06, &mut out);
+            v.event(0, voice(0), 0.12, &mut out);
+            v.event(0, said(true, within), 0.36, &mut out);
+            if ended {
+                v.event(0, said(false, end), 0.48, &mut out);
+            }
+            assert!(!out.iter().any(|o| matches!(o.out, TrackerOut::Clear)));
+            out.clear();
+            if privacy {
+                v.event(0, SlotEvent::Privacy { alg: 1, key: 1, iv: [2; 4] }, 2.94, &mut out);
+            }
+            v.event(0, voice(0), 3.0, &mut out);
+            for t in [3.24, 3.6] {
+                v.event(0, said(false, within), t, &mut out);
+            }
+            (out.iter().filter(|o| matches!(o.out, TrackerOut::Clear)).count(), v.slots[0].encrypted)
+        };
+        for ended in [true, false] {
+            assert_eq!(clears(ended, false), (1, false), "terminator heard: {ended}");
+            assert_eq!(clears(ended, true), (0, true), "terminator heard: {ended}");
+        }
+    }
+
     #[test]
     fn xpt_private_encrypted_voice_is_never_vocoded() {
-        let mut v = DmrVoice::new(1);
+        let mut v = DmrVoice::new(1, mbe::Sound::default());
         let lc = Lc([3, 0x68, 0x40, 0, 0, 25, 0, 0x12, 0x34]);
         let mut out = Vec::new();
         v.event(0, SlotEvent::Lc { lc, from: LcFrom::Embedded }, 0.0, &mut out);

@@ -51,12 +51,13 @@ export function parseOpusFrame(buf) {
 }
 
 /**
- * Whether a `listen` of `filters` ([{ system, talkgroup }, …]) wants a call of talkgroup `tg` of the
- * system with id `systemId`: any of them matches it (a filter without a system or a talkgroup takes any), or
- * there are none (every call). The recorder's rule.
+ * Whether a `listen` of `filters` ([{ system, talkgroup, unitToUnit }, …]) wants a call of talkgroup `tg` (or,
+ * `unitToUnit`, a private call to the radio `tg`) of the system with id `systemId`: any of them matches it (a
+ * filter without a system or a talkgroup takes any; one with a talkgroup, no private call, unless it says
+ * `unitToUnit` too), or there are none (every call). The recorder's rule.
  */
-export function listenWants(filters, systemId, tg) {
-  return !filters.length || filters.some((f) => (f.system == null || f.system === systemId) && (f.talkgroup == null || f.talkgroup === tg));
+export function listenWants(filters, systemId, tg, unitToUnit = false) {
+  return !filters.length || filters.some((f) => (f.system == null || f.system === systemId) && (f.talkgroup == null || (f.talkgroup === tg && !!f.unitToUnit === !!unitToUnit)));
 }
 
 /**

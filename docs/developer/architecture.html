@@ -1662,7 +1662,7 @@ const OBJ = [
     ["talkgroup", "u32", ""], ["freq_hz", "u64", ""], ["voice", "Voice", "what its voice is on"], ["unit_to_unit", "bool", "talkgroup is a radio, not a group"], ["recording", "bool", "has a recorder"], ["followed", "bool", "has a channel without a recorder"],
     ["reason", "Option<Reason>", "ignored · unknown_tg · encrypted · no_source · no_recorder"],
     ["encrypted · emergency", "bool", "latched on"], ["cipher · decrypted", "Option<CipherId> · bool", "the ALGID / key ID its voice named; some of it decrypted"], ["priority", "u8", ""], ["duplex · mode", "bool", ""], ["start_s · last_update_s · last_audio_s", "f64", "sample-clock times; drive timeouts"],
-    ["sources", "Vec<CallSource { src, time_s, flags: Flags, audio_pos, position }>", "units heard, each with what its transmission said of itself"], ["talkgroup_info", "Option<Talkgroup>", ""], ["patched_talkgroups", "Vec<u32>", ""],
+    ["sources", "Vec<CallSource { src, time_s, flags: Flags, audio_pos, position, signal, by_signal }>", "units heard, each with what its transmission said of itself"], ["talkgroup_info", "Option<Talkgroup>", ""], ["patched_talkgroups", "Vec<u32>", ""],
     ["ran · nac", "Option<u8> · Option<u16>", "NXDN RAN; conventional P25 NAC"], ["tone · tone_set", "Option<ToneHeard> · Option<Tone>", "conventional CTCSS / DCS heard and configured"]]],
   ["SystemConfig · SiteConfig · SiteKey", "core", "trunk-core/src/trunk/engine.rs", "A system, kept once for all its sites (EngineConfig.systems), and how a site is named outside the engine.", [
     ["SystemConfig", "short_name, calls: CallConfig, save: SaveRules, talkgroups, unit_tags, keys, sites: Vec<SiteConfig>", "no sites: conventional (its channels name it)"],

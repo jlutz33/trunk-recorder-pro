@@ -26,6 +26,7 @@ import {
   licenseeName,
   lookFor,
   listRadios,
+  sayAdded,
   setNotice,
   spareRadios,
   startSurvey,
@@ -151,15 +152,14 @@ function MonitorView(props: { m: SurveyMonitor; sug: SurveySuggestion | null; c:
       if (rtl && sug.gainDb !== null) bits.push(`gain ${formatGain(sug.gainDb)} dB`);
       bits.push(done.centered ? `center ${formatMhz(sug.centerHz, 4)} MHz` : `source ${props.source + 1} unchanged (in use) — needs a source at ${formatMhz(sug.centerHz, 4)} MHz`);
     }
-    setNotice(`${replacing ? "Updated" : "Added"} ${done.system}: ${bits.join(", ")}.`);
+    setNotice(`${replacing ? "Updated" : "Added"} ${done.system}: ${bits.join(", ")}.${done.but ? ` ${done.but}` : ""}`);
     props.onDone();
   };
   // The system set up here that these neighbours' names are kept with, if it is.
   const by = siteHome(c, m.kind, id);
   const announcing = by ? { shortName: c.systems[by.system].shortName, identity: id } : undefined;
   const neighbour = (a: SurveyMonitor["adjacent"][number]) => {
-    const { name } = addSite([a.freqHz], a.identity, m.kind);
-    setNotice(`Added ${name} (${siteAddress(a.identity, m.kind)}, control channel ${formatMhz(a.freqHz)} MHz). It needs a source that covers it.`);
+    sayAdded(addSite([a.freqHz], a.identity, m.kind));
   };
   return (
     <div className="stack">
