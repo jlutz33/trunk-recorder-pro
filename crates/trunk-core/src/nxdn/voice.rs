@@ -12,9 +12,10 @@ use super::layer3::{Context, Message};
 use crate::alias::Alias;
 use crate::ambe::{air_bits, decode_vcw};
 use crate::dsp::Symbol;
-use crate::mbe::{self, Kind, FRAME_SAMPLES};
-use crate::trunk::frames::{Codec, VoiceFrame, VoiceGaps};
+use crate::mbe;
+use crate::trunk::frames::{Codec, VoiceGaps};
 use crate::trunk::taps::{AirFrame, Tap, TapPiece, TapSet};
+use crate::trunk::vocoder::{Sent, Vocoder};
 use crate::trunk::voice::TrackerOut;
 
 /// A voice codeword carries 20 ms of speech.
@@ -32,7 +33,7 @@ pub struct NxdnVoice {
     framer: Framer,
     frames: Vec<Frame>,
     sf: SacchAssembler,
-    dec: mbe::Decoder,
+    dec: Vocoder,
     talkgroup: Option<u32>,
     source: Option<u32>,
     group: bool,
@@ -59,18 +60,16 @@ pub struct NxdnVoice {
     pub keep_messages: bool,
     /// The taps on ([`Tap::VoiceAir`] is this decoder's).
     pub taps: TapSet,
-    /// Voice codewords / those not synthesized as sent, over the carrier's life.
-    pub vch: u64,
-    pub bad_vch: u64,
 }
 
 impl NxdnVoice {
-    pub fn new(seed: u32) -> Self {
+    /// Its decoded voice as `sound` plays it.
+    pub fn new(seed: u32, sound: mbe::Sound) -> Self {
         NxdnVoice {
             framer: Framer::new(),
             frames: Vec::new(),
             sf: SacchAssembler::default(),
-            dec: mbe::Decoder::new(mbe::lcg(seed), mbe::Sound::default()),
+            dec: Vocoder::new(mbe::lcg(seed), sound),
             talkgroup: None,
             source: None,
             group: true,
@@ -88,15 +87,7 @@ impl NxdnVoice {
             messages: Vec::new(),
             keep_messages: false,
             taps: TapSet::NONE,
-            vch: 0,
-            bad_vch: 0,
         }
-    }
-
-    /// Its decoded voice as `sound` plays it.
-    pub fn sounding(mut self, sound: mbe::Sound) -> Self {
-        self.dec.set_sound(sound);
-        self
     }
 
     /// With `taps` on.
@@ -151,7 +142,7 @@ impl NxdnVoice {
                         self.gaps.over();
                         self.lost = 0;
                     } else {
-                        self.lost += 4 * self.gaps.block(t, VOICE_FRAME_S);
+                        self.lost += 4 * self.gaps.block(t, VOICE_FRAME_S).unwrap_or(0);
                     }
                 }
                 // The frame's place in its superframe, where its SACCH says.
@@ -327,7 +318,6 @@ impl NxdnVoice {
 
     /// A voice codeword, `n` of its superframe where that's known.
     fn voice(&mut self, d: &[u8; 36], r: &[f32; 72], n: Option<u8>, t: f64, out: &mut Vec<Out>) {
-        self.vch += 1;
         self.voiced = true;
         let lost = std::mem::take(&mut self.lost);
         // (Full rate is another codeword: neither vocoded nor tapped.)
@@ -347,19 +337,13 @@ impl NxdnVoice {
                 mi: self.iv.filter(|_| cipher.is_some()).map(|iv| AirFrame::hex(&iv)),
                 ..Default::default()
             };
-            out.push(Out { t, out: TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Ambe, &v.bits, &note)) });
+            out.push(Out { t, out: TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Ambe, &v.bits, &note).after(lost)) });
         }
         if self.encrypted {
             return;
         }
-        let mut buf = [0f32; FRAME_SAMPLES];
-        let kind = self.dec.ambe(&v.bits, v.errs, &mut buf);
-        if !matches!(kind, Kind::Voice | Kind::Tone) {
-            self.bad_vch += 1;
-        }
-        mbe::to_limited(&mut buf);
-        let vf = VoiceFrame { codec: Codec::Ambe, bits: v.bits.to_vec(), e0: 0, errs: v.errs, erased: false, kind, tone: self.dec.tone_played(kind), lost: Some(lost), air: Some(air_bits(d, Some(r), &v)) };
-        out.push(Out { t, out: TrackerOut::Audio(buf.to_vec(), vf) });
+        let sent = Sent { errs: v.errs, lost, air: air_bits(d, Some(r), &v), ..Default::default() };
+        out.push(Out { t, out: self.dec.ambe(&v.bits, sent) });
     }
 
     /// The messages kept since the last call.
@@ -404,7 +388,7 @@ mod tests {
         let mut rx = rate.receiver(fs);
         let mut syms = Vec::new();
         rx.push(&iq, &mut syms);
-        let mut v = NxdnVoice { taps, ..NxdnVoice::new(1) };
+        let mut v = NxdnVoice { taps, ..NxdnVoice::new(1, mbe::Sound::default()) };
         let mut out = Vec::new();
         v.push(&syms, 0.0, fs, &mut out);
         (v, out)
@@ -497,7 +481,7 @@ mod tests {
 
     #[test]
     fn a_kenwood_alias_names_the_radio_that_called() {
-        let mut v = NxdnVoice::new(1);
+        let mut v = NxdnVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         heard(&mut v, &vcall(501), &mut out);
         for _ in 0..3 {
@@ -510,7 +494,7 @@ mod tests {
 
     #[test]
     fn an_alias_heard_before_the_call_names_its_radio_afterwards() {
-        let mut v = NxdnVoice::new(1);
+        let mut v = NxdnVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         for s in crate::nxdn::alias::build::segments("MEDIC 7") {
             heard(&mut v, &s, &mut out);
@@ -522,7 +506,7 @@ mod tests {
 
     #[test]
     fn the_next_radio_gets_its_own_alias_not_the_last_ones() {
-        let mut v = NxdnVoice::new(1);
+        let mut v = NxdnVoice::new(1, mbe::Sound::default());
         let mut out = Vec::new();
         heard(&mut v, &vcall(1), &mut out);
         for s in crate::nxdn::alias::build::segments("ALPHA") {
@@ -579,7 +563,7 @@ mod tests {
         assert!(!out.iter().any(|o| matches!(o.out, TrackerOut::Audio(..))));
         assert!(a.iter().all(|(_, f)| (f.encrypted, f.algid) == (Some(true), Some(3)) && f.keyid.is_some()));
         // Its IV, once a VCALL_IV has brought it.
-        let mut v = NxdnVoice { taps: TapSet::of([Tap::VoiceAir]), ..NxdnVoice::new(1) };
+        let mut v = NxdnVoice { taps: TapSet::of([Tap::VoiceAir]), ..NxdnVoice::new(1, mbe::Sound::default()) };
         let mut out = Vec::new();
         heard(&mut v, &crate::nxdn::layer3::build::vcall(&CallHead { cc_option: 0, call_type: CALL_CONFERENCE, option: 0, source: 501, destination: 3100 }, 3, 5), &mut out);
         heard(&mut v, &[crate::nxdn::layer3::VCALL_IV, 1, 2, 3, 4, 5, 6, 7, 8], &mut out);

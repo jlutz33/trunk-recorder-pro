@@ -102,7 +102,7 @@ pub fn run(a: &Args) {
     let mut rx = C4fm::dmr(rate);
     let mut framer = Framer::new();
     let mut audio_out = AudioOut::open(a, "audio");
-    let mut voice = dmr::voice::DmrVoice::new(1);
+    let mut voice = dmr::voice::DmrVoice::new(1, trunk_core::mbe::Sound::default());
     let mut vout = Vec::new();
     let stdout = std::io::stdout();
     let mut out = BufWriter::new(stdout.lock());

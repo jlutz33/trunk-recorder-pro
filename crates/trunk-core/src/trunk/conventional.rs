@@ -1613,6 +1613,9 @@ impl Conventional {
         // When what's heard began: on the air, or (analog) its audio's length ago.
         // (Analog audio comes out its squelch gate's line late: [`VoiceDecoder::delay_s`].)
         let from_s = h.air.map_or_else(|| (now_s - dur - o.voice.delay_s()).max(o.opened_s - 0.05), |a| a.0);
+        // Link control ahead of voice being decrypted, which waits for its sync: whether a fade was before it, and so
+        // whether it is another transmission's, is that voice's to say. (With no key there's none: link control says.)
+        let waits = h.audio.is_empty() && !rules.calls.conversation && o.live[slot].as_ref().is_some_and(|l| l.call.encrypted && !l.rec.audio.is_empty());
         if let Some(l) = o.live[slot].as_mut() {
             // A different talkgroup on the air (or a radio of its number), or another row's
             // transmission, is a new call (digital traffic that hasn't named
@@ -1627,18 +1630,24 @@ impl Conventional {
             let carry_on: Option<(Vec<CallSource>, CarriesOn)> = if rules.calls.too_long(&l.call, now_s) {
                 let talking = l.call.talker().map(|s| CallSource { time_s: now_s, ..s.clone() });
                 Some((talking.into_iter().collect(), CarriesOn::TooLong))
+            } else if waits {
+                None
             } else {
                 rules.calls.new_transmission(&l.call, from_s, after_fade(&h.frames)).map(|i| (l.call.sources.split_off(i), CarriesOn::NewTransmission))
             };
             if new_tg || new_row || carry_on.is_some() {
-                let l = o.live[slot].take().unwrap();
+                let mut l = o.live[slot].take().unwrap();
                 let why = match &carry_on {
                     Some((_, how)) if !(new_tg || new_row) => how.end(l.call.voice),
                     _ => CallEnd::Reassigned,
                 };
                 let next = carry_on.filter(|_| !(new_tg || new_row)).map(|(talking, how)| {
-                    let call = Call { recording: l.call.recording, reason: l.call.reason, ..l.call.continued(ids.next(), from_s, talking, how) };
-                    Live { rec: Recorded::new(spec).keeping_frames(keep_frames), call, row: l.row }
+                    let tx = l.rec.tx.carried(now_s);
+                    let mut call = Call { recording: l.call.recording, reason: l.call.reason, ..l.call.continued(ids.next(), from_s, talking, how) };
+                    call.decrypted |= tx.next_decrypted();
+                    let mut rec = Recorded::new(spec).keeping_frames(keep_frames);
+                    rec.tx = tx;
+                    Live { rec, call, row: l.row }
                 });
                 Open::judged(&mut o.judged, Self::end(l, why, on, tune, rules, out));
                 if let Some(n) = next {
@@ -1685,7 +1694,9 @@ impl Conventional {
         let l = o.live[slot].as_mut().unwrap();
         l.call.last_update_s = now_s;
         l.call.heard_s = now_s;
-        l.call.last_audio_s = h.air.map_or(now_s, |a| a.1);
+        if !waits {
+            l.call.last_audio_s = h.air.map_or(now_s, |a| a.1);
+        }
         let mut changed = false;
         if l.call.nac.is_none() && h.nac.is_some() {
             l.call.nac = h.nac;
@@ -2228,6 +2239,106 @@ mod tests {
             assert_eq!(calls(ConvMode::Dmr, dmr.clone(), faded.clone()), whole, "DMR, {faded:?}");
             assert_eq!(calls(ConvMode::Nxdn(crate::nxdn::Rate::N48), nxdn.clone(), faded.clone()), whole, "NXDN, {faded:?}");
         }
+    }
+
+    /// A fade in an encrypted transmission there's a key for, conversation mode on or off: one call, all of it that
+    /// was heard, decrypted, whichever LDU is heard first after it (each brings a sync, or waits for it, its own
+    /// way). What plugins are given of its frames is one stream, decrypted to its end.
+    #[test]
+    fn a_fade_in_a_decrypted_transmission_changes_nothing() {
+        use crate::p25::crypt::{Keyring, ALGID_AES_256};
+        use crate::p25::synth::{dibits, imbe, modulate, Tx};
+        use crate::p25::voice::EncryptionSync;
+        use crate::trunk::taps::TapSet;
+        use trunk_recorder_plugin::Tap;
+        let (fs, off, key) = (240_000.0, 30_000.0, vec![0x5a; 32]);
+        let es = EncryptionSync { algid: ALGID_AES_256, keyid: 0x4319, mi: [9, 8, 7, 6, 5, 4, 3, 2, 0] };
+        let tx = Tx { nac: 0x293, talkgroup: 716, source: 42, cipher: Some((es, key.clone())), voice: (0..360).map(imbe).collect() };
+        let mut keys = Keyring::default();
+        keys.add(ALGID_AES_256, Some(0x4319), key, vec![]).unwrap();
+        let keys = Arc::new(keys);
+        let frames = tx.frames();
+        let mut d = vec![0u8; 2400];
+        d.extend(dibits(&frames));
+        d.extend(vec![0u8; 2400]);
+        let signal = modulate(&d, fs, off, 0.3, &mut 0.0);
+        // When LDU `n` begins (0.18 s each, after the HDU).
+        let ldu = |n: usize| 0.5 + (frames[0].len() as f64 + 864.0 * n as f64) / 4800.0;
+        for conversation in [true, false] {
+            // From the middle of LDU 7, until LDU1s (even) and LDU2s.
+            for until in [7, 10, 11, 14, 15, 18, 19] {
+                let mut signal = signal.clone();
+                if until > 7 {
+                    signal[((ldu(7) + 0.09) * fs) as usize..(ldu(until) * fs) as usize].fill(Complex32::default());
+                }
+                let sys = SystemConfig { keys: Some(keys.clone()), taps: TapSet::of([Tap::VoiceFrames]), calls: CallConfig { conversation, call_timeout_s: 4.0, ..Default::default() }, ..SystemConfig::conventional("conv") };
+                let ev = heard_by(sys, ConvMode::P25, fs, off, signal);
+                let at = format!("conversation {conversation}, back at LDU {until}");
+                let done: Vec<_> = ev.iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k) } else { None }).collect();
+                assert_eq!(ev.iter().filter(|e| matches!(e, Event::Concluded(_) | Event::NotSaved(_))).count(), 1, "{at}: one call");
+                let [k] = &done[..] else { panic!("{at}: saved") };
+                assert!(k.call.encrypted && k.call.decrypted, "{at}");
+                // (The LDU it began in may be heard in part, and one back at an LDU2 waits for its sync.)
+                let missed = until - 7;
+                let heard = k.record.call_length_ms as i64 / 20;
+                assert!((9 * (40 - missed as i64 - 1)..=9 * (40 - missed as i64 + 1)).contains(&heard), "{at}: {heard} frames");
+                let chunks: Vec<_> = ev.iter().filter_map(|e| if let Event::Tap { chunk, .. } = e { Some(chunk) } else { None }).collect();
+                let streams: std::collections::BTreeSet<u64> = chunks.iter().map(|c| c.stream).collect();
+                assert_eq!((streams.len(), chunks.iter().filter(|c| c.last).count()), (1, 1), "{at}");
+                assert!(chunks.iter().all(|c| c.decrypted), "{at}");
+            }
+        }
+    }
+
+    /// Encrypted transmissions there's no key for have no voice to divide them: with conversation mode off, each is a
+    /// call of its own by its link control, after a clear one too.
+    #[test]
+    fn encrypted_transmissions_without_the_key_are_calls_of_their_own() {
+        use crate::p25::crypt::ALGID_AES_256;
+        use crate::p25::synth::{dibits, imbe, modulate, Tx};
+        use crate::p25::voice::EncryptionSync;
+        let (fs, off) = (240_000.0, 30_000.0);
+        let es = EncryptionSync { algid: ALGID_AES_256, keyid: 1, mi: [9, 8, 7, 6, 5, 4, 3, 2, 0] };
+        let clear = Tx { nac: 0x293, talkgroup: 716, source: 1, cipher: None, voice: (0..72).map(imbe).collect() };
+        let secret = Tx { source: 277, cipher: Some((es, vec![0x5a; 32])), voice: clear.voice.clone(), ..clear };
+        // (Each without its terminator, 0.8 s apart.)
+        let calls = |order: &[&Tx]| {
+            let mut d = vec![0u8; 2400];
+            for tx in order {
+                let frames = tx.frames();
+                d.extend(dibits(&frames[..frames.len() - 1]));
+                d.extend(vec![0u8; 3840]);
+            }
+            let sys = SystemConfig { calls: CallConfig { conversation: false, ..Default::default() }, ..SystemConfig::conventional("conv") };
+            let ev = heard_by(sys, ConvMode::P25, fs, off, modulate(&d, fs, off, 0.3, &mut 0.0));
+            ev.iter().filter_map(|e| match e { Event::Concluded(_) => Some("saved"), Event::NotSaved(_) => Some("left out"), _ => None }).collect::<Vec<_>>()
+        };
+        assert_eq!(calls(&[&secret, &secret, &secret]), ["left out"; 3]);
+        assert_eq!(calls(&[&clear, &secret, &clear]), ["saved", "left out", "saved"]);
+    }
+
+    /// A DMR transmission answered in the clear after an encrypted one, its header lost: the link control in its
+    /// voice says it's clear, and it's kept.
+    #[test]
+    fn a_dmr_answer_whose_header_is_lost_is_kept() {
+        use crate::dmr::synth::{dibits_saying, modulate, Tx};
+        let (fs, off) = (240_000.0, 30_000.0);
+        let sent = |source, options, idle_before| modulate(&dibits_saying(&Tx { cc: 5, slot: 1, talkgroup: 4321, source, superframes: 8, idle_before, idle_after: 5, csbks: vec![], mobile: false }, options), fs, off, 0.3, &mut 0.0);
+        let (secret, clear) = (sent(277, 0x40, 5), sent(98765, 0, 5));
+        let lead = vec![Complex32::default(); (fs * 0.1) as usize];
+        // (The answer: 0.3 s of idle bursts, three headers of 60 ms, and its voice.)
+        let length = |headers: bool| {
+            let mut answer = clear.clone();
+            if !headers {
+                answer[(0.25 * fs) as usize..(0.49 * fs) as usize].fill(Complex32::default());
+            }
+            let sys = SystemConfig { calls: CallConfig { call_timeout_s: 6.0, ..Default::default() }, ..SystemConfig::conventional("conv") };
+            let ev = heard_by(sys, ConvMode::Dmr, fs, off, [&lead[..], &clear, &secret, &answer].concat());
+            ev.iter().filter_map(|e| if let Event::Concluded(k) = e { Some(k.record.call_length_ms as i64) } else { None }).sum::<i64>()
+        };
+        let whole = length(true);
+        assert_eq!(whole, 2 * 8 * 360);
+        assert!(whole - length(false) <= 360, "{} of {whole} ms", length(false));
     }
 
     #[test]

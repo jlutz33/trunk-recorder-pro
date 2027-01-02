@@ -177,8 +177,8 @@ pub enum TrackerOut {
     /// The transmission's encryption sync says its voice is clear (P25), or its
     /// header does (DMR, NXDN): once a transmission, or each time it's said.
     Clear,
-    /// The transmission's voice is being decrypted: once a transmission,
-    /// when its key has decrypted enough of it to voice to be sure
+    /// The transmission's voice is being decrypted: once a transmission (and
+    /// again after a fade), when its key has decrypted enough of it to voice to be sure
     /// ([`crate::p25::crypt::KeyCheck`]; Phase 2: at its first frame, as
     /// half-rate voice has no tell to judge a key by).
     Decrypted,
@@ -348,12 +348,15 @@ pub(super) struct Crypt {
     /// was told; a wrong key's voice isn't decrypted.
     check: KeyCheck,
     reported: bool,
+    /// Its voice stopped since that was told, and is told again with the next of it decrypted
+    /// ([`Crypt::sync_lost`]).
+    again: bool,
     wrong_key: bool,
 }
 
 impl Crypt {
     pub(super) fn new(phase: Phase) -> Crypt {
-        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), odd: None, tell: CipherTell::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, wrong_key: false }
+        Crypt { phase, voice: Encryption::Unknown, es: None, es_next: None, chain: SyncCheck::default(), odd: None, tell: CipherTell::default(), cipher: None, ks: None, decrypting: false, check: KeyCheck::default(), reported: false, again: false, wrong_key: false }
     }
 
     /// A new transmission: nothing known of its encryption.
@@ -369,6 +372,13 @@ impl Crypt {
             (Some(keys), Some(es)) => keys.keystream(es, tg, self.phase),
             _ => None,
         };
+    }
+
+    /// The sync of the voice from here on was missed, in a fade or between two transmissions: the next good one
+    /// says. Whoever divides the voice there knows it's decrypted only if told so again.
+    pub(super) fn sync_lost(&mut self) {
+        (self.es, self.es_next, self.ks) = (None, None, None);
+        self.again = self.reported;
     }
 
     /// The cipher told for this transmission.
@@ -444,12 +454,10 @@ impl Crypt {
     /// tell, at once), or the wrong key.
     pub(super) fn decrypted(&mut self, voice: Option<bool>) -> (bool, Option<TrackerOut>) {
         self.decrypting = true;
-        let Some(voice) = voice else {
-            return (true, (!std::mem::replace(&mut self.reported, true)).then_some(TrackerOut::Decrypted));
-        };
-        match self.check.frame(voice) {
-            Verdict::Right if !self.reported => {
-                self.reported = true;
+        let verdict = voice.map_or(Verdict::Right, |v| self.check.frame(v));
+        match verdict {
+            Verdict::Right if !self.reported || self.again => {
+                (self.reported, self.again) = (true, false);
                 (true, Some(TrackerOut::Decrypted))
             }
             Verdict::Wrong => {
@@ -741,13 +749,13 @@ pub fn build(spec: &VoiceSpec) -> Box<dyn VoiceDecoder> {
             site_nac: None,
         }),
         VoiceKind::Tdma => {
-            let mut tracker = TdmaTracker::new(spec.seed, spec.keys.clone()).sounding(spec.sound);
+            let mut tracker = TdmaTracker::new(spec.seed, spec.sound, spec.keys.clone());
             tracker.soft = spec.bank.soft;
             tracker.taps = spec.taps;
             Box::new(P25Tdma { bank: Bank::phase2(spec.rate, spec.bank), tracker, groups: Vec::new(), tout: Vec::new(), t0: spec.t0, rate: spec.rate })
         }
-        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
-        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed).sounding(spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
+        VoiceKind::Dmr => Box::new(Dmr { rx: C4fm::dmr(spec.rate), voice: Box::new(DmrVoice::new(spec.seed, spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, air: [None; 2] }),
+        VoiceKind::Nxdn(r) => Box::new(Nxdn { rx: r.receiver(spec.rate), voice: Box::new(NxdnVoice::new(spec.seed, spec.sound).tapped(spec.taps)), syms: Vec::new(), t0: spec.t0, rate: spec.rate, nxdn: r, air: None }),
         VoiceKind::Analog | VoiceKind::Am if spec.audio => Box::new(Analog {
             kind: spec.kind,
             demod: Demod::Audio(AudioGate::new(spec.analog.squelch)),
@@ -1340,7 +1348,7 @@ impl Analog {
             Demod::Audio(_) => (Tap::FmDiscriminator, Vec::new()),
         };
         if !samples.is_empty() {
-            out.push(VoiceOut { slot: 0, out: TrackerOut::Tap(TapPiece { tap, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples }, notes: Vec::new() }) });
+            out.push(VoiceOut { slot: 0, out: TrackerOut::Tap(TapPiece { tap, data: TapData::Pcm { rate: DISCRIMINATOR_RATE, samples }, notes: Vec::new(), faded: false }) });
         }
         if !audio.is_empty() {
             out.push(VoiceOut { slot: 0, out: TrackerOut::AnalogAudio(audio) });

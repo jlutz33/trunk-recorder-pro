@@ -37,6 +37,14 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   frames after the gap go on from those before it: for up to 3 s on P25 Phase 1, and up to 1 s on Phase 2, DMR, NXDN, ProVoice and
   TETRA, trunked and conventional. A talker announced in the gap still starts a new call. Where each site heard something the
   others missed, their copies are still all saved.
+- **P25: a fade no longer costs a decrypted transmission its rest.** When voice the recorder has the key for was lost for more than half a
+  second, what came after the fade could be left out of the call as encrypted, though it was decrypted. So could the rest of a decrypted
+  call cut at `maxCallS`.
+- **Decrypted voice stays marked so after a fade.** What plugins get of the vocoder's frames (`voice.frames`) lost its `decrypted` mark after half a
+  second without voice, so one with **Share decrypted calls** off could be sent some. A fade doesn't divide a voice tap's streams
+  and files any more either, as it doesn't divide the call.
+- **DMR: a clear transmission after an encrypted one is kept though its header wasn't heard.** It was left out of the call as encrypted,
+  whatever the link control in its voice said.
 - **`minTransmissionS` weighs a transmission with a fade in it as one**, so a short piece before or after the fade is kept. Calls on weak sites can be longer.
 - **`lost_frames` counts P25 Phase 1 fades of up to 3 s**; it was 1 s.
 - **ProVoice: with `conversationMode` off, a call ends 1 s after its voice stops**, not half a second, in case it comes back.

@@ -666,6 +666,8 @@ short key-up still settles.
 
 ### 4.8 Vocoders and saving
 
+- `trunk/vocoder.rs`: `Vocoder`, every `mbe/` decoder's way from a codeword (`Sent`: its errors, what was lost before it, its bits
+  as received) to `TrackerOut::Audio`, its sound and the `VoiceFrame` beside it. TETRA's ACELP has its own.
 - `mbe/`: IMBE 7200×4400 (P25 Phase 1, ProVoice) and AMBE+2 3600×2450 (Phase 2, DMR, NXDN), with
   TIA-102.BABA-A concealment. 160 samples (20 ms) at 8 kHz per frame. Two halves: a frame's bits →
   the speech model's parameters (`Parms`: pitch, each harmonic's magnitude and whether it's voiced),
@@ -728,7 +730,8 @@ short key-up still settles.
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
   Trunk Recorder's fields plus `signal`, `noise`, `snr` from `Reception`, `clean_voice_pct`,
   `errorList`, `lost_frames` (`FrameErrors`, from each frame's `lost`: P25's trackers count what was missed
-  by their own superframes (Phase 1 by `VoiceTracker::goes_on`), the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
+  by their own superframes (Phase 1 by `VoiceTracker::goes_on`), TETRA's by its
+  frame numbers, DMR, NXDN and ProVoice with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
   plugins; the finish thread serialises it once (`CallRecord::to_json`), byte for byte as Trunk
   Recorder's files have it (flags as 0 / 1).
 
@@ -790,10 +793,12 @@ call's audio leaves a decoder. (IQ is not a tap: it is what the chain starts fro
 - **Streams.** The channel's owner (`Channel` for trunked, `Open` for conventional) has a
   `taps::Streams`, which sifts the pieces out of the decoder's output, and makes of each tap and
   slot a stream per transmission: `TapChunk`s numbered `seq`, `first` and `last` marked, ended by
-  `TrackerOut::Ended`, `TRANSMISSION_GAP_S` idle, `MAX_STREAM_S`, or the channel closing. Some
+  `TrackerOut::Ended`, `TRANSMISSION_GAP_S` idle, `MAX_STREAM_S`, or the channel closing. A digital voice stream is divided
+  where its call is (`frames::after_fade`, `TapPiece::faded`): idle, it waits for the next piece, or `FADE_S`. Some
   taps are made here from outputs there already (`voice.frames` and `voice.errors`, from
-  `TrackerOut::Audio`; a `voice.frames` stream is marked `decrypted` from the first frame after
-  the decoder said the voice is encrypted or that it decrypted it, to its end).
+  `TrackerOut::Audio`; `voice.frames` chunks are marked `decrypted` from the first frame after
+  the decoder said the voice is encrypted or that it decrypted it, until it says the transmission is over or the voice
+  clear: a gap says neither, and `shareDecrypted` goes by the mark).
   Chunks leave as `Event::Tap`.
 - **Which are on.** `Session::set_taps` gives the engine each system's set: the config's rows
   (`recording.taps`, saved to files) and the topics plugins subscribe to (`PluginTopics::taps`).
@@ -1166,12 +1171,14 @@ what's queued after it in that pass) goes to the new call. The talkers announced
 audio (a grant before its voice) move with it. A gap the decoder says was a fade, with no talker
 announced in it, divides nothing (`frames::after_fade`: the next frame's `lost` counts voice that was this
 transmission's and never arrived). That one answer serves `CallConfig::new_transmission`, trunked and
-conventional, and the recording's own `Transmissions`; its rest, split off, would be a transmission no other
+conventional, the recording's own `Transmissions`, and the taps' `Streams`; its rest, split off, would be a transmission no other
 site has. Each decoder judges by what its protocol gives, up to `MAX_GAP_S` (1 s): frames on the last one's
 grid, a superframe that goes on, no data burst or terminator between. A P25 Phase 1 radio's LDUs keep a beat
 of its own, LDU1 and LDU2 in turn, so it is known again after 3 s (`VoiceTracker::goes_on`). On Phase 2, DMR and
 TETRA the site's slots keep one beat whoever talks, so the same radio keying up again within the second, its
-terminator and header both missed, passes for a fade. ProVoice sends no terminator: its frames' stopping ends
+terminator and header both missed, passes for a fade. Link control says "encrypted" again and again, a gap or no: what it says
+in a fade is of the transmission going on (`Transmissions::note`), unless it says otherwise than that one is, and the decoder tells
+`Decrypted` again after one. ProVoice sends no terminator: its frames' stopping ends
 it only after `MAX_GAP_S`. Analog voice ends on the gap.
 
 The recorder is freed in `Core::conclude`, at the end of the block, when the recording is

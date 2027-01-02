@@ -1528,10 +1528,11 @@ impl RecorderHost for SysHost<'_> {
 
     fn record_continued(&mut self, old: &Call, new: &Call) -> Result<(), NotRecorded> {
         self.take_recorder(new)?;
-        // (On the same slot: what its voice is under is known.)
-        let under = self.radio.recordings.get(&old.id).and_then(|r| r.under);
+        // (On the same slot: what its voice is under is known, and what was said of its encryption.)
+        let Some((under, tx)) = self.radio.recordings.get_mut(&old.id).map(|r| (r.under, r.rec.tx.carried(new.start_s))) else { return Ok(()) };
         if let Some(r) = self.radio.recordings.get_mut(&new.id) {
-            r.under = under;
+            (r.under, r.decrypted) = (under, tx.next_decrypted());
+            r.rec.tx = tx;
         }
         Ok(())
     }
@@ -2911,6 +2912,10 @@ impl Core {
                 if self.radio.recordings.get(&id).is_some_and(|r| !r.rec.audio.is_empty()) {
                     let mut host = t.host(&mut self.radio, &self.systems[system as usize].cfg);
                     if let Some(next) = t.calls.terminated(id, now, &mut host, &mut self.call_events) {
+                        // (The one that's over said nothing of the next.)
+                        if let Some(r) = self.radio.recordings.get_mut(&next) {
+                            (r.rec.tx, r.decrypted) = Default::default();
+                        }
                         went_on.push((id, next));
                     }
                 }

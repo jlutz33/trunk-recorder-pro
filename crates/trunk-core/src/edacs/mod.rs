@@ -25,8 +25,9 @@ use num_complex::Complex32;
 
 use crate::mbe;
 use crate::smartnet::{Bit, Fsk2, Fsk2Options};
-use crate::trunk::frames::{Codec, VoiceFrame, VoiceGaps};
+use crate::trunk::frames::{Codec, VoiceGaps};
 use crate::trunk::taps::{AirFrame, Tap, TapPiece, TapSet};
+use crate::trunk::vocoder::{Sent, Vocoder};
 use crate::trunk::voice::TrackerOut;
 
 /// Symbols a second, control channel and ProVoice alike.
@@ -54,14 +55,11 @@ pub struct ProVoice {
     rx: Fsk2,
     rate: f64,
     sync: framer::Sync,
-    vocoder: mbe::Decoder,
+    vocoder: Vocoder,
     layout: [[usize; 142]; 4],
     bits: Vec<Bit>,
     /// The taps on: [`Tap::VoiceAir`] is this decoder's.
     pub taps: TapSet,
-    /// Frames decoded, and vocoder frames that weren't spoken as sent.
-    pub frames: u64,
-    pub bad_vc: u64,
     /// When the last frame came. (Nothing says a transmission is over: the next one's frames are off its grid.)
     gaps: VoiceGaps,
 }
@@ -73,19 +71,15 @@ impl ProVoice {
     }
 
     pub fn new(rate: f64, seed: u32, sound: mbe::Sound) -> Self {
-        let mut vocoder = mbe::Decoder::new(mbe::lcg(seed), sound);
-        vocoder.hard_fec();
         ProVoice {
             rx: receiver(rate),
             rate,
             // Sync bits that may be wrong when hunting for a frame / when one is due.
             sync: framer::Sync::new(&[provoice::SYNC, provoice::SYNC_EA], provoice::SYNC_BITS, provoice::BODY_BITS, 3, 8),
-            vocoder,
+            vocoder: Vocoder::new(mbe::lcg(seed), sound).hard_fec(),
             layout: provoice::layout(),
             bits: Vec::new(),
             taps: TapSet::NONE,
-            frames: 0,
-            bad_vc: 0,
             gaps: VoiceGaps::default(),
         }
     }
@@ -113,9 +107,8 @@ impl ProVoice {
 
     /// A whole frame: its four vocoder frames.
     fn frame(&mut self, out: &mut Vec<PvOut>) {
-        self.frames += 1;
         let header_s = 144.0 / BAUD;
-        let mut lost = 4 * self.gaps.block(self.sync.t, (provoice::SYNC_BITS + provoice::BODY_BITS) as f64 / BAUD);
+        let mut lost = 4 * self.gaps.block(self.sync.t, (provoice::SYNC_BITS + provoice::BODY_BITS) as f64 / BAUD).unwrap_or(0);
         for f in 0..4 {
             let at = &self.layout[f];
             let words = provoice::deinterleave(|i| (self.sync.body[at[i]] > 0.0) as u8);
@@ -124,16 +117,10 @@ impl ProVoice {
             let t = self.sync.t + header_s + f as f64 * 0.02;
             if self.taps.has(Tap::VoiceAir) {
                 let note = AirFrame { n: Some(f as u8), errs: et, e0, ..Default::default() };
-                out.push(PvOut { t, out: TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &d, &note)) });
+                out.push(PvOut { t, out: TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &d, &note).after(lost)) });
             }
-            let mut buf = [0f32; mbe::FRAME_SAMPLES];
-            let kind = self.vocoder.imbe(&d, e0, et, false, &mut buf);
-            if !matches!(kind, mbe::Kind::Voice | mbe::Kind::Tone) {
-                self.bad_vc += 1;
-            }
-            mbe::to_limited(&mut buf);
-            let vf = VoiceFrame { codec: Codec::Imbe, bits: d.to_vec(), e0, errs: et, erased: false, kind, tone: None, lost: Some(std::mem::take(&mut lost)), air: Some(provoice::air_bits(|i| self.sync.body[at[i]], errs)) };
-            out.push(PvOut { t, out: TrackerOut::Audio(buf.to_vec(), vf) });
+            let sent = Sent { e0, errs: et, erased: false, lost: std::mem::take(&mut lost), air: provoice::air_bits(|i| self.sync.body[at[i]], errs) };
+            out.push(PvOut { t, out: self.vocoder.imbe(&d, sent) });
         }
     }
 }
@@ -141,6 +128,7 @@ impl ProVoice {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::trunk::frames::VoiceFrame;
     use crate::trunk::{Message, MessageType};
     use std::f64::consts::PI;
 

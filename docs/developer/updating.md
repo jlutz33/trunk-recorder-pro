@@ -21,6 +21,11 @@ Don't go by the size of `talkgroup`: a TETRA talkgroup and a radio ID are both 2
 A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra` (a live call's `CallInfo` has no `extra`: it needs the next SDK).
 Code that builds a `CallRecord` or `CallInfo` itself needs `unit_to_unit: false`, or `..Default::default()`.
 
+**A voice tap's stream goes on through a fade** (`voice.air`, `voice.frames`, `voice.errors`: [streams](plugins/events.md#tapid)). It
+ended after half a second of nothing. Now voice that comes back with `lost` over 0 is in the same `stream`, and where no terminator was
+heard the `last` chunk comes with the next transmission, or after 3 seconds. Nothing to change, unless you end a stream by
+a clock of your own: go by `last`.
+
 ### Interfaces and apps
 
 **Recording rules have `normalizeBy`** ([`recording`](../configuration/recording.md)), the top level's and each system's: `call` (as it was)

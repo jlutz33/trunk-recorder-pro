@@ -25,6 +25,7 @@ pub mod taps;
 pub mod tdma;
 pub mod tracker;
 pub mod units;
+pub mod vocoder;
 pub mod voice;
 pub mod wall;
 
