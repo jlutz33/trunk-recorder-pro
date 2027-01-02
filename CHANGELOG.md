@@ -5,6 +5,10 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ## [Unreleased]
 
+- **Plugin SDK 0.28.1** has who a call is to: `unit_to_unit` on `CallRecord` and `CallInfo`, and `callee()` (`Callee::Group` or
+  `Callee::Radio`) to compare and look up calls by, so a private call is not taken for the talkgroup of its number. Code that
+  builds a `CallRecord` or `CallInfo` itself gives it `unit_to_unit: false` or `..Default::default()`; nothing else changes.
+
 - Dashboard: **the graphs stay put as calls start and end.** **Active calls**, **Channels now** and **Channels on this
   source** scroll in a space of one height, also while listening live, and the talkgroups on the air take one line on
   **Overview** and **Radio system**. **Lost calls** is now under the system's graphs.

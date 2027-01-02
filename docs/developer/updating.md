@@ -18,9 +18,9 @@ its telephone call ([call JSON](../guides/recordings.md)). `talkgroup` is as it 
 calls of an interface's `status` have it as `unitToUnit`. On conventional P25, DMR and NXDN channels it is told too, but not of a call
 whose channel row files it under a TG Number of its own. A plugin that sends calls to a service that takes only talkgroups should skip these.
 Don't go by the size of `talkgroup`: a TETRA talkgroup and a radio ID are both 24 bits.
-A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra` (a live call's `CallInfo` has no `extra`: it needs the next SDK).
+A plugin built on SDK 0.28.0 or before finds it in `CallRecord::extra` (a live call's `CallInfo` has no `extra`: it needs SDK 0.28.1).
 Code that builds a `CallRecord` or `CallInfo` itself needs `unit_to_unit: false`, or `..Default::default()`.
-What compares or looks up calls by `talkgroup` should go by `callee()` (`Callee::Group` or `Callee::Radio`), in the next SDK on `CallRecord` and `CallInfo`.
+What compares or looks up calls by `talkgroup` should go by `callee()` (`Callee::Group` or `Callee::Radio`), on `CallRecord` and `CallInfo` in SDK 0.28.1.
 
 **A `talkgroup` asked for is a talkgroup.** `callsQuery`, `GET /api/v1/calls`, `calls.query` and a `listen` filter with `talkgroup` no longer
 give private calls to the radio with that number. To hear those, a `listen` filter takes `"unitToUnit": true` beside the radio's ID as
