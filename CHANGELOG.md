@@ -82,6 +82,20 @@ under `## [<version>]` when the tag `v<version>` is pushed).
   they're encrypted, where one that was had marked the rest of the call.
 - **A call's radios are marked encrypted only for their own transmissions** (#547): P25 and DMR say a transmission is encrypted
   before they name its radio, and the one that talked before it was marked.
+- **Adding a system or site you found no longer keeps the others from starting.** Added from **Discovered**, the scan or a system's
+  neighbouring sites, one that no radio reaches beside what's on now has its **Record** off, and the message says so, as conventional
+  channels do. Adding to a system you had switched off no longer switches it on.
+- **Two systems set up on one network: a site found goes to the one that has it.** It was offered as a new site of the first.
+- **Importing a system finds the one you have** for SmartNet, NXDN and TETRA too, by what its sites say on the air, or by a control channel typed
+  a little off. Before, only P25's identity as set, or the exact frequency, was looked at, and the system was added a second time.
+- **A UHF or VHF SmartNet system that's imported no longer gets the 800 MHz band plan**, which put its calls on wrong frequencies. Its card
+  says what to fill in, and its **Record** is off until then. A site added to one you have takes that system's plan.
+- **Two TETRA cells of one network, set up from Discovered, are two sites of one system**, not two systems.
+- **Decode: adding a neighbouring site says which**, not "Added [object Object]".
+- **A site that's on another system's control channel no longer lends it that system's identity**: in which system a voice channel
+  found may be one of, in neighbours' names, and in the offer to make two systems one.
+- **RF: a radio's card says how many voice channels were opened on it this run.** It called them calls, which on a trunked system they
+  aren't: two calls can share a channel.
 - **`tool corpus`: two runs at once no longer empty files in the cache they share**, or your own recordings added to it.
   `run` and `fetch` also refuse capture ids given without `--only`, which they ignored, and took every capture.
 

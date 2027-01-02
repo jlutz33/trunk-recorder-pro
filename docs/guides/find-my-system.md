@@ -241,6 +241,9 @@ It sets:
   [Multi-site](multi-site.md);
 - the voice channels it saw (used to place radios; shown on the system card as *Voice 14/16*).
 
+It turns the system's **Record** on (and the site's), unless your other systems couldn't start then: that happens when its radio has to stay
+where it is for them. The message says so.
+
 A new system gets a short name made from its identity. A site added to a system uses that system's
 talkgroup list.
 
@@ -310,12 +313,16 @@ What each row offers, as icons before it (point at one for its name):
 - **Set up** on an EDACS system leaves its channel list (LCNs) to fill in.
 - What a system can't be recorded without is named on its card, and its **Record** is off so your other systems can still
   start. Fill it in, then turn **Record** on.
+- **Record** is also off when no radio reaches it beside what's already on, for a new system or, in a system that's on, for the
+  new site. The message says so. Move a center frequency, add a radio or turn **Record** off for another, then turn it on.
+- A system or site whose **Record** you switched off stays off when something is added to it, and the message says so.
 - **Set up** on a DMR control / rest channel adds a trunked DMR system with its colour code. For
   Capacity Plus, add the site's other repeaters under **Site frequencies**; for the others, the
   voice channels under **Watched frequencies** or **Voice channels**. See [DMR](dmr.md).
 - **Set up** on an NXDN control channel adds an NXDN Type-C system with its RAN; add its channel
   table or voice frequencies next. See [NXDN](nxdn.md).
-- **Set up** on a TETRA carrier adds a TETRA system on its cell's main carrier.
+- **Set up** on a TETRA carrier adds a TETRA system on its cell's main carrier, with a site lock: its country and network codes and
+  location area. Another cell of the same network is then offered as **Add site**.
 - **Add** on anything else (P25, DMR or NXDN with no control channel, FM or AM voice) adds a conventional channel with no code, so
   everyone on it is recorded. It names the system it goes to: see [Which system a channel goes to](#which-system-a-channel-goes-to). It may be a trunked system's voice channel: if a control channel nearby has the same NAC,
   colour code or RAN, add that instead. One with a code and band of a system you have says *maybe* and its name.

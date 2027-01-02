@@ -270,3 +270,19 @@ calls out (rows already kept can still have them; its partners and counts have t
 rules carry the number alone; on Phase 1 a trunked private call's target isn't compared with the grant.
 
 Checked: the workspace's tests (on SQLite; no PostgreSQL here), the web's, and the corpus (27 of 27 match).
+
+### Step 3: sites, Setup, import
+
+| | Outcome |
+|---|---|
+| B6 | Done. Confirmed by a test on the old order: "a new site of the first". `home_of` asks, in order: a system of its network that has the site; one nothing it says is against that has it; a system of its network. The second comes before the third so that a system set up by its control channel alone keeps its site |
+| D1, D7 | Done: `sites::system_listed` (most of the listed sites, each by `home_of`), `findExisting` keeps the links and the call signs, `sameSystem` is gone. One tolerance, `same_signal`: nothing in the code wanted 100 Hz, and the next channel (6.25 kHz) is still another. An import that updates a site doesn't add the channel it was told by again, a little off |
+| D8 | Done: `IdField::of_network`, `KindInfo::network`, `SYSTEM_KINDS[…].network` |
+| D4 | Done: `sitesHeard` (`config.ts`), by site id, for `homeOf`, `sitesListed`, `systemListed`, `maybeOf` (now by site in Rust too) and `networkOf`. `sameOnTheAir` had the same fault and a copy of `systemIdentity`'s rule; it uses both |
+| B7 | Done. `records_beside(name, site?)`, for any system or a site of one. New and can't be recorded: off, and the notice says why. In a system that's on, only the new site is off (one lacking its channel list stopped Start as well). A switch that's off already is never turned on by `addSite`: it may be the user's. The scan's own **Add** still turns on what it was asked to set up, its radio being tuned to it, through the same check; the setup guide asks again once it has tuned the radios |
+| B7, left | Another frequency for a site that must have all of its own (DMR, NXDN), out of reach: added as asked, and the notice is Start's refusal, as for a conventional channel put in a system picked. An import of sites no radio reaches: added on, as before; the to-do list says so |
+| B8 | Done: `addSite` returns what was added, and `sayAdded(added)` is the one notice, for the Decode page, the scan and Discovered. Each is clicked in `siteAdded.test.tsx` |
+| B9, D5 | Done: `smartnet::plan::usual_plan`, with `400_custom` off 800 and 900 MHz; a directory bundle without a plan too. What lacks one is added off, and the dialog says so. The test that looked at the bundle alone now adds it |
+| B10 | Done. `expect: {}` came in with #478, which began passing the address and blanked it for TETRA to keep what #461's list had added (no address, for any kind but P25 and SmartNet); no reason given. A neighbour added has always had it |
+| D9 | Done: `heardOn` asks `copyKept`; tested for every fate |
+| B11 | Done: confirmed (one channel of two slots is one). The card says "voice channels opened this run"; what's counted is as it was |

@@ -1392,7 +1392,7 @@ export interface SourceStatus {
   opened?: OpenedRadio | null;
   /** Its frequency error, ppm (+: signals come in high), against `settings.ppm`: the median of its last control channel and call measurements; null until measured. */
   errorPpm?: number | null;
-  /** Voice channels opened on it this run, and conventional calls begun on it. */
+  /** Voice channels opened on it this run: a trunked call opens one unless its channel is open already (another slot's call), and each conventional call counts as one. */
   voiceChannels?: number;
   /** Nothing the config lists needs it (other sources reach all it does, or it was placed alongside them) and no call has used it this run: it can probably be removed. */
   unused?: boolean;

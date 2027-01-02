@@ -14,6 +14,7 @@ import { migrateSelection } from "./migrate.ts";
 import { withProduct } from "./products.ts";
 import { tell } from "./frame.ts";
 import { systemOf, type CallEntry, type Config } from "./protocol.ts";
+import { copyKept } from "./rules.ts";
 import { radioKey, type RadioRef } from "./units.ts";
 
 /** What to hear, kept in this browser. Talkgroups are `<system>:<talkgroup>`. */
@@ -160,7 +161,7 @@ export function keyOf(c: CallEntry): string | null {
  * duplicate of it, or one not saved). Not a site whose copy was saved as well: that's a call of its own.
  */
 export function heardOn(c: CallEntry): number[] {
-  const stoodFor = (c.record.copies ?? []).filter((x) => !x.fate || x.fate === "duplicate" || x.not_saved);
+  const stoodFor = (c.record.copies ?? []).filter((x) => !x.fate || !copyKept(x.fate) || x.not_saved);
   return [c.record.site_id, ...stoodFor.map((x) => x.site_id)].filter((x): x is number => !!x);
 }
 

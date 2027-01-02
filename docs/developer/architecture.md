@@ -2350,11 +2350,11 @@ an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup file
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
 (`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
-`channelsWrite` (the channel CSV) and `systemLacks` (`Site::lacks`: what Start refuses a site without, an EDACS channel list or SmartNet plan numbers; its card says it). Where a site heard on the air belongs, for the scan, its neighbours and the discovered list alike: `homeOf` (`sites::home_of`). For signals found on the air: `Owners` (`Config::owner_of` and
-`Config::maybe_of`, and where a conventional channel goes: `homes.rs` `channel_home`, `channels_fit`, `channels_missed` and `records_beside`; kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
+`channelsWrite` (the channel CSV) and `systemLacks` (`Site::lacks`: what Start refuses a site without, an EDACS channel list or SmartNet plan numbers; its card says it). Where a site heard on the air belongs, for the scan, its neighbours and the discovered list alike: `homeOf` (`sites::home_of`); which system an imported one is, by the same rule: `systemListed` (`sites::system_listed`). What the running sites say of themselves, for all of these, is gathered once (`sitesHeard` in `web/src/config.ts`), without a site that hears another (`mismatch`). For signals found on the air: `Owners` (`Config::owner_of` and
+`Config::maybe_of`, and where a conventional channel goes: `homes.rs` `channel_home`, `channels_fit`, `channels_missed`; and `records_beside`, whether a system or site just added, trunked or not, can be recorded beside what's on; kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
 `licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For sites and their names: `mayName`
 (`names::may_name`), `cleanSiteName`, `configFreeSiteName` (`Config::free_site_name`), `siteAgrees` (`Identity::same_site`),
-`sitesListed` (`sites::sites_listed`), `smartnetFixedPlan` (`smartnet::plan::fixed_plan`) and `configSystemIds`
+`sitesListed` (`sites::sites_listed`), `smartnetPlan` (`smartnet::plan::usual_plan`) and `configSystemIds`
 (`Config::assign_system_ids`). For plugins: `DelayRules` (`Delays::in_effect`, kept per config), `copyLabel` /
 `parseLabel` (`CopyId`), `newPluginSetup` and `addCopy` (`PluginSetup`), `configDropGoneCopies`, `configHasKeys`,
 `pluginTakes` (`plugins::Takes`) and `newerVersion` (`versions::newer`). `web/src/rules.ts` loads them before
@@ -2542,6 +2542,8 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Whose a frequency is | `trunk-app/src/config.rs` (`owner_of`, `maybe_of`, `listed_hz`) |
 | Holding on to a config entry in the page (rows ticked, a destination, over a question) as other browsers edit the lists | by its card key, never its place: `web/src/cards.ts` (`placeOf`, `heldIn`, `takeOut`; `keepCards` carries the keys over) |
 | Which conventional system a channel belongs in (Discovered's Add, Move, Start's message) | `trunk-app/src/homes.rs`; in the page, `putChannels` in `web/src/controller.ts` and `web/src/ChannelsTo.tsx` |
+| Which of your systems and sites one heard, or listed elsewhere, is | `trunk-app/src/sites.rs` (`home_of`, `system_listed`), on the fields that name a network (`KindInfo::network`) |
+| Adding a trunked system or site found: where, whether it's left off, its notice | `addSite`, `applySurvey` (the scan's own), `cantRecord` and `sayAdded` in `web/src/controller.ts` |
 | Engine, sources, recorder pool | `trunk-core/src/trunk/engine.rs` |
 | Control channels per protocol | `trunk-core/src/trunk/control.rs` |
 | Messages, P25 parsing (`P25Parser`) · typed P25 OSPs | `trunk-core/src/trunk/message.rs` · `trunk-core/src/p25/osp.rs` |

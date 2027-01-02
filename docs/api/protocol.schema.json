@@ -11863,7 +11863,7 @@
         },
         "voiceChannels": {
           "type": "number",
-          "description": "Voice channels opened on it this run, and conventional calls begun on it."
+          "description": "Voice channels opened on it this run: a trunked call opens one unless its channel is open already (another slot's call), and each conventional call counts as one."
         },
         "unused": {
           "type": "boolean",

@@ -8,7 +8,8 @@ import { defaultConfig, newSystem, sourceTitle } from "./config.ts";
 import { snapshot, transport } from "./controller.ts";
 import { RADIO_GONE } from "./dash/CallQuality.tsx";
 import { callMatches, ListenPage, Talkgroups } from "./dash/Listen.tsx";
-import { avoid, clearFound, loadRadios, playNow, readSelection, setAll, setFeed, setSites, setTalkgroupsOn, useListen, wanted } from "./listen.ts";
+import { avoid, clearFound, heardOn, loadRadios, playNow, readSelection, setAll, setFeed, setSites, setTalkgroupsOn, useListen, wanted } from "./listen.ts";
+import { callFates } from "./rules.ts";
 import type { CallEntry, EngineStatus, FromRecorder, SiteIdentity, SiteStatus, ToRecorder } from "./protocol.ts";
 import { radiosNamed } from "./units.ts";
 import { readTalkgroupFile } from "./talkgroups.ts";
@@ -119,6 +120,8 @@ test("Listen: with a site picked, the calls it heard play, whichever site's copy
   assert.match(renderToString(<ListenPage tab="talkgroups" />), /aria-pressed="false">All<.*aria-pressed="true">south</);
   assert.match(tgList(), /some off/);
   assert.ok(wanted(sel(), kept(2)) && !wanted(sel(), kept(1)), "only south's");
+  for (const { key, kept: its } of callFates().copy)
+    assert.equal(heardOn(kept(1, [{ site_id: 2, fate: key as never }])).includes(2), !its, `a copy ${key}: a call of its own if it was kept`);
   assert.ok(wanted(sel(), both), "south heard it too: the best copy, dcfd's, plays");
   assert.ok(wanted(sel(), short), "south's copy wasn't saved: dcfd's stands for it");
   assert.ok(!wanted(sel(), kept(1, [...apart])) && wanted(sel(), kept(2, [...apart])), "both copies saved: south's own plays, once");

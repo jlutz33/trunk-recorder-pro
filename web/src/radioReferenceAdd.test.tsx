@@ -2,14 +2,16 @@
 // IDs, sites, talkgroups) as an import bundle for every kind the recorder records, the import
 // dialog showing it first, and the system added linked to RadioReference, its talkgroups
 // RadioReference's. `npm test`.
+import { click, mount } from "./testDom.ts";
 import "./testEnv.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderToString } from "react-dom/server";
 import { defaultConfig, normalizeSystem } from "./config.ts";
 import { radioReferencePreview, radioReferenceSystem, snapshot, transport } from "./controller.ts";
-import { addSystem, asType, findExisting, ImportDialog, radioReferenceBundle, sitesFileBundle, sitesHad, sitesTicked, updateSystem } from "./directoryImport.tsx";
+import { addSystem, asType, findExisting, ImportDialog, parseBundle, radioReferenceBundle, sitesFileBundle, sitesHad, sitesTicked, updateSystem } from "./directoryImport.tsx";
 import type { Config, RadioReferenceSite, RadioReferenceStatus, RadioReferencePreview, RadioReferenceSystem, Talkgroup, ToRecorder } from "./protocol.ts";
+import { systemLacks } from "./rules.ts";
 import { changeLines, PreviewView, RadioReferenceAdd, RadioReferenceTrunked, sysIdTyped } from "./RadioReference.tsx";
 
 const site = (more: Partial<RadioReferenceSite> = {}): RadioReferenceSite => ({
@@ -90,7 +92,7 @@ test("RadioReference's systems of every kind as bundles: each where that kind wa
   assert.equal(smartnet.sites[0].bandplan, "800_reband", "800 MHz, rebanded");
   assert.deepEqual(smartnet.sites[0].expect, {}, "its numbers aren't what its air says: no site lock");
   assert.equal(of("smartnet", { sites: [site({ freqs: [{ hz: 935_500_000, control: true }] })] }).sites[0].bandplan, "900");
-  assert.equal(of("smartnet", { sites: [site({ freqs: [{ hz: 460_000_000, control: true }] })] }).sites[0].bandplan, undefined, "a UHF plan: learned");
+  assert.equal(of("smartnet", { sites: [site({ freqs: [{ hz: 460_000_000, control: true }] })] }).sites[0].bandplan, "400_custom", "a UHF plan: its own, to fill in");
   const dmr = of("dmr");
   assert.deepEqual([dmr.type, dmr.sites[0].dmrChannelsHz, dmr.sites[0].voiceChannelsHz], ["dmr", [769_906_250], []]);
   const nxdn = of("nxdn", { nxdnType: "typeD" });
@@ -134,6 +136,40 @@ test("its import: shown first, from RadioReference; added, linked, its sites nam
   assert.equal(tg.talkgroups[0].alphaTag, "Engine 16 Tac");
   const c = snapshot().config!;
   assert.equal(findExisting(c, radioReferenceBundle(dcfd())), c.systems.indexOf(s), "asked again: the one linked to it");
+});
+
+// (As Discovered's Set up: found.test.tsx. Looking at what's recorded, not at the bundle: a plan left out was 800 MHz's.)
+test("a SmartNet system off 800 and 900 MHz is added off, its band plan to finish, wherever it's from; a site of one you have takes its plan", async () => {
+  const at = (hz: number, n = 3) => site({ site: n, name: `S${n}`, freqs: [{ hz, lcn: 1, control: true }] });
+  const file = (hz: number) => asType(sitesFileBundle(["RFSS,Site Dec,Site NAC,Description,Frequencies", `1,3,443,North,${hz / 1e6}c`].join("\n"), "trs_sites_1.csv")!, "smartnet");
+  const shared = (hz: number) => parseBundle({ format: "trp-system", v: 1, source: { directory: "https://trunkrecorder.pro/directory", id: "sys_x", rev: 1 }, system: { shortName: "x", type: "smartnet", sites: [{ controlChannelsHz: [hz] }] }, talkgroupsCsv: "" })!;
+  connected(defaultConfig());
+  for (const [k, b] of [(hz: number) => radioReferenceBundle(dcfd({ kind: "smartnet", sites: [at(hz)] })), file, shared].entries())
+    for (const [hz, plan, on] of [[453_012_500, "400_custom", false], [155_012_500, "400_custom", false], [936_012_500, "900", true], [855_012_500, "800_standard", true]] as const) {
+      const name = `s${k}-${hz}`;
+      addSystem(b(hz), name, [0], {});
+      const sys = snapshot().config!.systems.find((x) => x.shortName === name)!;
+      assert.deepEqual([sys.sites[0].bandplan, sys.enabled, systemLacks(sys) === null], [plan, on, on], name);
+    }
+  await sent300();
+  // By the dialog's button, which says so.
+  connected(defaultConfig());
+  const { at: dialog } = mount(<ImportDialog bundle={radioReferenceBundle(dcfd({ kind: "smartnet", name: "uhf", sites: [at(453_012_500)] }))} onClose={() => {}} />);
+  click([...dialog.querySelectorAll("button")].find((x) => x.textContent === "Add it")!);
+  assert.match(dialog.textContent!, /Added uhf.*Its Record is off: .*band ?plan/i);
+  await sent300();
+  const plan = { bandplan: "400_custom", bandplanBaseHz: 489_087_500, bandplanSpacingHz: 25_000, bandplanOffset: 380, bandplanHighHz: 496_612_500 };
+  const had = normalizeSystem({ shortName: "had", type: "smartnet", controlChannelsHz: [496_437_500], ...plan });
+  const lacks = normalizeSystem({ shortName: "lacks", type: "smartnet", controlChannelsHz: [855_012_500] });
+  connected({ ...defaultConfig(), systems: [had, lacks] });
+  const two = radioReferenceBundle(dcfd({ kind: "smartnet", sites: [at(496_437_500), at(490_862_500, 4)] }));
+  updateSystem(two, 0, [1], {});
+  updateSystem(two, 1, [1], {});
+  const [a, b] = snapshot().config!.systems.map((x) => x.sites[1]);
+  assert.deepEqual([a.bandplan, a.bandplanBaseHz, a.enabled, a.name], ["400_custom", 489_087_500, true, "S4"], "its system's plan");
+  assert.equal(snapshot().config!.systems.every((x) => x.enabled && x.sites[0].enabled), true, "what was on is on");
+  assert.equal(b.enabled, systemLacks({ ...lacks, sites: [b] }) === null);
+  await sent300();
 });
 
 test("added from RadioReference: Setup's dialog signs in first, then asks the recorder for the system", async () => {

@@ -6,7 +6,7 @@ import { ownerOf } from "../rules.ts";
 import { Fig, Figs, Info, Light, levelOf } from "../charts.tsx";
 import { LookUpSites, NameSite, SiteNameText } from "../SiteNames.tsx";
 import { siteNamed } from "../siteNames.ts";
-import { addSite, mayEdit, setNotice, type AppState } from "../controller.ts";
+import { addSite, mayEdit, sayAdded, type AppState } from "../controller.ts";
 import { num, hex } from "../fmt.ts";
 import type { AdjacentSite, Config, CarrierCall, Patch, SiteIdentity, TalkgroupName, WatchedDetail } from "../protocol.ts";
 import type { SystemKind } from "../systemKinds.gen.ts";
@@ -107,8 +107,7 @@ export function Neighbours(props: { s: AppState; sites: RunningSite[] }) {
   if (!rows.length) return null;
   const add = (n: Neighbour) => {
     const { a, from, type } = n;
-    const name = addSite([a.freqHz], a.identity, type, { shortName: from.shortName, same: kind(n) === "intra-system" });
-    setNotice(`Added ${name} · ${siteAddress(a.identity, type)} · ${formatMhz(a.freqHz)} MHz — records from the next Start, if a source reaches it`);
+    sayAdded(addSite([a.freqHz], a.identity, type, { shortName: from.shortName, same: kind(n) === "intra-system" }));
   };
   const named = (n: Neighbour) => siteNamed(c, n.type, n.a.identity, n.from);
   const others = rows.filter((n) => kind(n) !== "intra-system").length;

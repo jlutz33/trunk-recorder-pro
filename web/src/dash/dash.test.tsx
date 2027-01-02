@@ -1184,7 +1184,7 @@ test("RF: a radio is released and resumed while recording; its card says what's 
   assert.notEqual(siteHealth(snapshot(), { name: "dcfd", key: "sys/dcfd", status: systems[0].sites[0] }).why, "Radio released");
   setView("rf");
   let page = text(renderToString(<RfPage />));
-  assert.match(page, /Release On it: dcfd control channel, 3 calls carried this run/);
+  assert.match(page, /Release On it: dcfd control channel, 3 voice channels opened this run/);
   assert.match(page, /Released Closed while the others record on.* Resume Was on it: other control channel/);
   assert.equal(page.match(/ Release /g)?.length, 1, "a capture file has no Release");
   // A recorder that can't (the browser build): no buttons, the chip still says so.
