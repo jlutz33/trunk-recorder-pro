@@ -160,6 +160,18 @@ on pull requests that touch `crates/trunk-core`, `crates/trunk-app` or `corpus/`
 control tiers), and every night on all of it. Every option is in
 [`tool corpus`](tools.md#tool-corpus).
 
+Output blessed on a Mac has to be what CI's Linux x86-64 runner gets. The step that differed enough to
+fail a run is the FFT: rustfft has its own code for NEON, SSE4.1 and AVX, and
+each rounds its own way, enough to move a frame on a weak call. `tool corpus run` therefore plans its FFTs
+on rustfft's plain code (`TRUNK_PRO_FFT=plain`; [`dsp::simd`](../../crates/trunk-core/src/dsp/simd.rs)
+plans every FFT, and a test fails on a planner anywhere else). The recorder itself runs the CPU's code
+(a replay on the plain code takes 60 to 180 % more instructions); `TRUNK_PRO_FFT=cpu tool corpus run …` runs the corpus on it, to
+see what that decodes. Our own AVX2 copies stay on in a run: they compute what the portable code does,
+and the x86-64 run matching output blessed on ARM checks it on real captures. One difference is left:
+`s-fe3823612d1c2389` blessed on ARM shows `changed` on Linux x86-64, one bit error in one call (179 and
+178). Its cause isn't found; the math library (`sin`, `log10`, `powf`: macOS's and glibc's differ) and the
+AVX2 copies are what's left to look at.
+
 ## Weak-signal curves
 
 [`tool snr`](tools.md#tool-snr) takes one strong channel from a capture and decodes it again with

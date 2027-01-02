@@ -37,6 +37,7 @@ use crate::{http, iq_capture};
 use crate::toolkit::{hex, sha256_hex};
 use crate::{die, Args};
 use trunk_app::files;
+use trunk_core::dsp::simd;
 use trunk_core::trunk::frames::VoiceFrame;
 
 const EXPECTED: &str = "corpus/expected";
@@ -876,7 +877,14 @@ fn bless_if(o: &RunOptions, e: &Entry, expected_dir: &Path, result: &str, got: &
 
 /// Replay each capture, its calls in `out/<id>` and what it printed beside
 /// that, and compare it with what's expected: how many failed or regressed.
+///
+/// FFTs take the plain code here and in each replay, so what's decoded, and so
+/// the expected output, doesn't depend on the CPU's FFT code; rustfft's code for each
+/// CPU rounds its own way (`trunk_core::dsp::simd`). `TRUNK_PRO_FFT` set to
+/// anything but `plain` runs the CPU's instead.
 fn run_all(o: &RunOptions, cache: &Path, entries: &[&Entry], out: &Path) -> Result<usize, String> {
+    simd::use_plain_fft();
+    let fft = if simd::plain_fft() { "plain" } else { "cpu" };
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let version = env!("CARGO_PKG_VERSION");
     let mut failed = 0;
@@ -891,7 +899,7 @@ fn run_all(o: &RunOptions, cache: &Path, entries: &[&Entry], out: &Path) -> Resu
             let dir = out.join(&e.id);
             fs::create_dir_all(&dir).map_err(|err| format!("{}: {err}", dir.display()))?;
             let log = |ext: &str| File::create(out.join(format!("{}.{ext}", e.id))).map(Stdio::from).map_err(|err| format!("{}: {err}", out.display()));
-            let status = Command::new(&exe).arg("replay").arg(&folder).arg("--out").arg(&dir).args(["--taps", "voice.frames", "--messages"]).stdout(log("stdout")?).stderr(log("stderr")?).status().map_err(|err| err.to_string())?;
+            let status = Command::new(&exe).env(simd::FFT_ENV, fft).arg("replay").arg(&folder).arg("--out").arg(&dir).args(["--taps", "voice.frames", "--messages"]).stdout(log("stdout")?).stderr(log("stderr")?).status().map_err(|err| err.to_string())?;
             if !status.success() {
                 println!("{}: failed, exit {}", e.id, status.code().unwrap_or(-1));
                 rows.push(Row { id: e.id.clone(), tier: e.tier.clone(), result: "failed", ..Default::default() });

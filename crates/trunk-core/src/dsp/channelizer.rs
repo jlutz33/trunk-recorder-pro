@@ -30,11 +30,10 @@ use std::f64::consts::PI;
 use std::sync::Arc;
 
 use num_complex::Complex32;
-use rustfft::{Fft, FftPlanner};
+use rustfft::Fft;
 
 use super::filters::blackman_sinc;
 use super::iq_slice::IqSlice;
-#[cfg(target_arch = "x86_64")]
 use super::simd;
 
 pub type HeadId = u32;
@@ -181,9 +180,8 @@ impl Channelizer {
         let m = n / decim;
         let l = n - p + 1;
         assert!((p - 1) % decim == 0 && l % decim == 0, "channelizer: taps/FFT size incompatible with decimation");
-        let mut planner = FftPlanner::<f32>::new();
-        let fwd = planner.plan_fft_forward(n);
-        let inv = planner.plan_fft_inverse(m);
+        let fwd = simd::fft_forward(n);
+        let inv = simd::fft_inverse(m);
         let hist_cap = ((history_s * fs / l as f64).ceil() as usize).max(1);
         Channelizer {
             fs,
@@ -293,7 +291,7 @@ impl Channelizer {
         if let Some(f) = self.wide_inv.iter().find(|f| f.len() == m) {
             return f.clone();
         }
-        let f = FftPlanner::<f32>::new().plan_fft_inverse(m);
+        let f = simd::fft_inverse(m);
         self.wide_inv.push(f.clone());
         f
     }
@@ -950,7 +948,7 @@ mod tests {
         };
         let x: Vec<f64> = (0..2 * n).map(|_| r()).collect();
         let mut z: Vec<Complex32> = x.chunks_exact(2).map(|p| Complex32::new(p[0] as f32, p[1] as f32)).collect();
-        FftPlanner::<f32>::new().plan_fft_forward(n).process(&mut z);
+        simd::fft_forward(n).process(&mut z);
         let w: Vec<Complex32> = (0..n / 2).map(|k| Complex32::from_polar(1.0, (-PI * k as f64 / n as f64) as f32)).collect();
         let mut out = vec![Complex32::default(); n];
         real_split(&z, &w, &mut out);

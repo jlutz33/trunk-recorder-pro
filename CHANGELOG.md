@@ -30,6 +30,15 @@ under `## [<version>]` when the tag `v<version>` is pushed).
 
 ### Fixed
 
+- **The corpus no longer fails for the computer it runs on.** Its nightly run failed on a capture blessed on a Mac: the Linux x86-64
+  runner decoded one voice frame fewer on a weak call. The FFT library has its own code for each kind of CPU (NEON, SSE4.1,
+  AVX), and each rounds its own way. `tool corpus run` now plans FFTs on the library's plain code, the same arithmetic
+  everywhere, and `TRUNK_PRO_FFT=plain` does that for any run
+  ([Environment variables](docs/command-line.md#environment-variables)). The recorder decodes as before, on the CPU's
+  code: the plain code takes 60 to 180 % more instructions for a replay. Four captures' expected output is blessed again.
+  One call of the 27 captures' still has one bit error more or fewer between ARM and Linux x86-64 (`changed`, which doesn't
+  fail a run); what rounds differently there isn't found yet.
+
 - **A private call is no longer taken for a talkgroup's call.** A system's talkgroups and radios can have the same numbers, and a
   private call to radio 5004 passed for one on talkgroup 5004. It could go on in that talkgroup's recording when it was given the
   channel, or be left out as that talkgroup is ignored, and it had its name. The radios called were listed among the talkgroups heard,

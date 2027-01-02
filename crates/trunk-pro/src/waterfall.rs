@@ -5,7 +5,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use rustfft::{num_complex::Complex32, FftPlanner};
+use rustfft::num_complex::Complex32;
 use trunk_app::samples::to_iq;
 
 use crate::iq_capture::Recording;
@@ -137,7 +137,7 @@ fn spread_db(linear: &[f64]) -> f32 {
 }
 
 fn image_of(iq_at: &mut dyn FnMut(u64, usize) -> Result<Vec<Complex32>, String>, samples: u64, channel: bool) -> Result<(Image, Shape), String> {
-    let fft = FftPlanner::<f32>::new().plan_fft_forward(WIDTH);
+    let fft = trunk_core::dsp::simd::fft_forward(WIDTH);
     let window: Vec<f32> = (0..WIDTH).map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (WIDTH - 1) as f32).cos()).collect();
     let height = ROWS.min((samples as usize / (WIDTH * AVERAGE)).max(1));
     let mut rows = Vec::with_capacity(height);
