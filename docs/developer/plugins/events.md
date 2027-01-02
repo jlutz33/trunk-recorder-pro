@@ -345,7 +345,7 @@ Each frame:
 two for each Phase 2 burst; three for each DMR burst of the slot's; four for each NXDN or ProVoice frame; two for
 each TETRA slot's (its 18th frames carry none). What it would have been isn't known, so voice a missed burst had given up
 to signalling is counted too. It is only of gaps inside a transmission: voice missed at its start or its end isn't
-counted, nor is a gap over a second. DMR's isn't counted across a data burst (a header, a terminator, signalling), nor
+counted, nor is a gap over a second (P25 Phase 1's: over three). DMR's isn't counted across a data burst (a header, a terminator, signalling), nor
 where the superframe doesn't go on from the last burst heard. A call's record adds them up as `lost_frames`; its `errorList`'s
 other counts and `clean_voice_pct` are of the frames that came.
 
@@ -388,7 +388,9 @@ call the one method, `tap(chunk)`; `chunk.tap` says which.
 A **stream** is one transmission on one channel (on one slot of a TDMA channel): a channel is
 decoded only while something is on it, so a tap has nothing between transmissions. It ends at the
 air's terminator, when the squelch closes, after half a second of nothing, or when the channel
-closes; a carrier that never drops is cut every 10 minutes.
+closes; a carrier that never drops is cut every 10 minutes. Digital voice (`voice.air`, `voice.frames`, `voice.errors`)
+that goes on after a fade (`lost` over 0) goes on in the same stream, as it does in the same call: a stream whose terminator
+was missed has its `last` chunk when the next transmission's voice comes, or after 3 seconds of nothing.
 
 | Field | |
 |---|---|

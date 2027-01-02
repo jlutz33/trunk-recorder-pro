@@ -155,8 +155,7 @@ fn wanted(server: &Server, addr: SocketAddr, tls: bool, container: bool, id: &st
     if let Some(h) = server.host() {
         txt.push(("hostname", h));
     }
-    let name = if server.name.trim().is_empty() { crate::platform::computer_name() } else { server.name.clone() };
-    Some(Wanted { name: instance_name(&name), host: host_name(&machine), ip: addr.ip(), port: addr.port(), txt })
+    Some(Wanted { name: instance_name(&crate::platform::recorder_name(server)), host: host_name(&machine), ip: addr.ip(), port: addr.port(), txt })
 }
 
 /// What apps list it as: `name`, trimmed, at most 63 bytes (cut between characters); "Trunk Recorder Pro" when empty.

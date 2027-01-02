@@ -38,9 +38,9 @@ pub enum MonitorEvent {
     /// A call began on a talkgroup (per call: watchers only).
     #[serde(rename_all = "camelCase")]
     TgActive { system: String, talkgroup: u32, units: Vec<u32> },
-    /// A radio transmitted (per call: watchers only).
+    /// A radio transmitted (per call: watchers only), on a talkgroup or (none) in a private call.
     #[serde(rename_all = "camelCase")]
-    UnitActive { system: String, unit: u32, talkgroup: u32 },
+    UnitActive { system: String, unit: u32, #[serde(skip_serializing_if = "Option::is_none")] talkgroup: Option<u32> },
     /// A radio affiliated with a talkgroup (watchers only).
     #[serde(rename_all = "camelCase")]
     UnitAffiliated { system: String, unit: u32, talkgroup: u32 },
@@ -342,7 +342,7 @@ mod tests {
             TgFirstSeen { system: "s".into(), talkgroup: 1, alpha_tag: String::new() },
             UnitFirstSeen { system: "s".into(), unit: 1, alias: String::new() },
             TgActive { system: "s".into(), talkgroup: 1, units: vec![] },
-            UnitActive { system: "s".into(), unit: 1, talkgroup: 1 },
+            UnitActive { system: "s".into(), unit: 1, talkgroup: Some(1) },
             UnitAffiliated { system: "s".into(), unit: 1, talkgroup: 1 },
             CallVolume { system: "s".into(), per_min: 1 },
             TonePattern { system: "s".into(), talkgroup: 1, alpha_tag: String::new(), text: String::new(), signals: vec![] },

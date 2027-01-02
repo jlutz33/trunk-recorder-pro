@@ -4,8 +4,8 @@
 //! control / encryption sync from whichever copy decodes, each codeword from
 //! the receiver the soft decoder trusted most.
 
-use super::frames::{on_grid, AirBits, Codec, VoiceFrame, MAX_GAP_S};
-use crate::mbe::{self, Kind, FRAME_SAMPLES};
+use super::frames::{on_grid, AirBits, Codec, FADE_S, MAX_GAP_S};
+use crate::mbe;
 use crate::p25::alias::{is_alias_lcw, AliasLc, LcAliases};
 use crate::p25::crypt::{imbe_voice, next_mi, prev_mi, Keyring, Phase};
 use crate::p25::diversity::{best_es, best_frame, best_hdu, best_imbe_of, best_lc, Group};
@@ -13,8 +13,9 @@ use crate::p25::frame::{HDU, LDU1, LDU2, TDU, TDULC};
 use crate::p25::gps::LcPositions;
 use crate::p25::lc::{self, Lc, LinkControl};
 use crate::p25::voice::{decode_tdulc, imbe_bits_to_params, imbe_params_to_bits, ldu_codeword, ldu_codeword_end_bit, EncryptionSync, ALGID_CLEAR};
-use super::calls::Flags;
+use super::calls::{Callee, Flags};
 use super::taps::{AirFrame, Tap, TapPiece, TapSet};
+use super::vocoder::{Sent, Vocoder};
 use super::voice::{Crypt, Encryption, TrackerOut};
 use std::sync::Arc;
 
@@ -22,11 +23,6 @@ use std::sync::Arc;
 const LDU_S: f64 = 0.18;
 /// A frame starting this soon after an LDU did, s, is the one right after it: none was missed between.
 const NEXT_FRAME_S: f64 = 1.5 * LDU_S;
-/// The longest fade a transmission is known again after, s ([`VoiceTracker::goes_on`]). A radio sends its LDUs
-/// on a beat of its own, LDU1 and LDU2 in turn, so another transmission's first would pass for the next of
-/// this one's about one time in 60. (Longer than other protocols' [`MAX_GAP_S`](super::frames::MAX_GAP_S):
-/// a repeater's slots keep one beat whoever talks.)
-const FADE_S: f64 = 3.0;
 
 /// A unit address that names a radio: not "no one" or "everyone" (BAAC-C §2.4).
 fn radio(id: u32) -> Option<u32> {
@@ -50,7 +46,7 @@ struct Imbe {
 }
 
 pub struct VoiceTracker {
-    dec: mbe::Decoder,
+    dec: Vocoder,
     active: bool,
     /// Its encryption: the syncs the HDU and each LDU2 bring.
     crypt: Crypt,
@@ -89,9 +85,6 @@ pub struct VoiceTracker {
     end_s: f64,
     /// The taps on: [`Tap::VoiceAir`] is this decoder's.
     taps: TapSet,
-    /// Vocoder frames / repeated or muted, over the channel's life.
-    pub frames: u64,
-    pub bad_frames: u64,
 }
 
 /// What [`Tap::VoiceAir`] says of a P25 frame as it was sent: frame `n` of its superframe,
@@ -114,7 +107,7 @@ impl VoiceTracker {
     /// `keys`: the system's, to decrypt the voice it has keys for.
     pub fn new(rng: mbe::Rng, sound: mbe::Sound, keys: Option<Arc<Keyring>>) -> Self {
         VoiceTracker {
-            dec: mbe::Decoder::new(rng, sound),
+            dec: Vocoder::new(rng, sound),
             active: false,
             crypt: Crypt::new(Phase::One),
             keys,
@@ -133,8 +126,6 @@ impl VoiceTracker {
             call_frames: 0,
             end_s: 0.0,
             taps: TapSet::NONE,
-            frames: 0,
-            bad_frames: 0,
         }
     }
 
@@ -159,6 +150,12 @@ impl VoiceTracker {
     /// A unit-to-unit call's target, as link control named it.
     pub fn target(&self) -> Option<u32> {
         self.target
+    }
+
+    /// Who link control says the transmission is to. A radio called only on a conventional channel: a trunked
+    /// call's grant says who it is to, by whichever of the two talked first.
+    pub fn callee(&self) -> Option<Callee> {
+        self.tgid.map(Callee::Group).or(self.target.filter(|_| self.conventional).map(Callee::Radio))
     }
 
     /// The talkgroup the channel was granted for (None: not a trunked call).
@@ -206,8 +203,7 @@ impl VoiceTracker {
                 if self.lost_ldu2(best.nid.duid, t) {
                     // Its sync is gone with it: wait for the next good one.
                     // Voice held for it can't be decrypted now.
-                    self.crypt.es_next = None;
-                    self.set_es(None);
+                    self.crypt.sync_lost();
                     self.release_held(out);
                 }
                 let mut lost = if goes_on { self.missed_ldus(t) * 9 } else { 0 };
@@ -501,11 +497,10 @@ impl VoiceTracker {
     /// An IMBE frame: vocoded, or held for a sync: when it's encrypted under
     /// none yet and there are keys, or nothing has said yet whether it is.
     fn voice_frame(&mut self, f: Imbe, out: &mut Vec<TrackerOut>) {
-        self.frames += 1;
         self.call_frames += 1;
         if self.taps.has(Tap::VoiceAir) {
             let note = air_frame(Some(f.ldu * 9 + f.k), f.errs, f.e0, f.erased, &self.crypt);
-            out.push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &imbe_params_to_bits(&f.u), &note)));
+            out.push(TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Imbe, &imbe_params_to_bits(&f.u), &note).after(f.lost)));
         }
         if f.errs == 0 && !f.erased {
             out.extend(self.crypt.tell(imbe_voice(&f.u), self.active));
@@ -542,20 +537,14 @@ impl VoiceTracker {
         }
         let doubtful = mbe::imbe_doubtful(&imbe_bits_to_params(&bits), e0, errs, erased);
         self.doubtful = if doubtful { self.doubtful + 1 } else { 0 };
-        let mut buf = [0f32; FRAME_SAMPLES];
-        let kind = self.dec.imbe(&bits, e0, if erased { 0 } else { errs }, erased, &mut buf);
-        if kind != Kind::Voice {
-            self.bad_frames += 1;
-        }
-        mbe::to_limited(&mut buf);
-        let frame = VoiceFrame { codec: Codec::Imbe, bits: bits.to_vec(), e0, errs, erased, kind, tone: None, lost: Some(std::mem::take(&mut self.lost)), air: Some(air) };
-        out.push(TrackerOut::Audio(buf.to_vec(), frame));
+        out.push(self.dec.imbe(&bits, Sent { e0, errs, erased, lost: std::mem::take(&mut self.lost), air }));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::frames::VoiceFrame;
     use crate::p25::crypt::{Keystream, ALGID_ADP};
     use super::super::voice::CipherId;
 

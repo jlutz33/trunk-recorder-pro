@@ -11,7 +11,7 @@
 //! What a connection may hear and send by its access (listen or control) is
 //! decided here too: [`ToClient::audience`], [`Command::needs`].
 
-use trunk_core::trunk::{CallLoss, Origin, SystemId};
+use trunk_core::trunk::{Callee, CallLoss, Origin, SystemId};
 use serde::{Deserialize, Serialize};
 pub use crate::calls::{CallsPage, CallsQuery, StoredCall};
 use serde_json::{Map, Value};
@@ -47,7 +47,11 @@ pub struct DroppedCall {
     pub system: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub site: Option<String>,
+    /// The talkgroup, or (`unit_to_unit`) the radio called.
     pub talkgroup: u32,
+    /// A private call.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unit_to_unit: bool,
     /// Its talkgroup's name ("": none).
     pub alpha_tag: String,
     pub freq_hz: u64,
@@ -184,6 +188,7 @@ impl DroppedCall {
             system: r.short_name.clone(),
             site: Some(r.site.clone()).filter(|s| !s.is_empty()),
             talkgroup: r.talkgroup,
+            unit_to_unit: r.unit_to_unit,
             alpha_tag: r.talkgroup_tag.clone(),
             freq_hz: r.freq,
             source,
@@ -491,8 +496,8 @@ pub enum ToClient {
     RadioReferencePreview { id: u64, preview: Option<Box<crate::radioreference::Preview>>, error: Option<String> },
     /// Every radio found, of every kind (the drivers', and those on the network the sources name),
     /// and each driver's state (control access: other machines' addresses, device arguments and
-    /// where drivers are looked for). Answers `listRadios` and `findRadios`; sent again when the
-    /// radios on the network change.
+    /// where drivers are looked for). Answers `listRadios` (to its sender) and `findRadios` (to
+    /// every connection with control); sent again when the radios on the network change.
     Radios { radios: Vec<FoundRadio>, drivers: Drivers },
     /// The recording's phase; `restart_needed`: the config was edited, since
     /// Start, in what a run reads only when it starts ([`crate::config::Config::needs_restart`]);
@@ -1130,7 +1135,8 @@ pub enum Command {
     /// network asked).
     ListRadios,
     /// Search for radios, USRPs and SoapySDR devices too, and ask the radios on the network the
-    /// sources name: answered with `radios` (a search can take seconds).
+    /// sources name: every connection with control is told what's found, as `radios` (a search can
+    /// take seconds).
     FindRadios,
     ListDir { #[serde(default)] path: String },
     ReadTrConfig { path: String },
@@ -1303,25 +1309,29 @@ impl Command {
 }
 
 /// One of what a `listen` wants: a system's calls (by its id; whichever of its sites a call
-/// plays from) and / or one of its talkgroups'. Neither: every call.
+/// plays from) and / or one of its talkgroups', or the private calls to one of its radios. None: every call.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ListenFilter {
     #[serde(default)]
     pub system: Option<SystemId>,
+    /// A talkgroup, or with `unit_to_unit` a radio called, as a call says it.
     #[serde(default)]
     pub talkgroup: Option<u32>,
+    #[serde(default, rename = "unitToUnit")]
+    pub unit_to_unit: bool,
 }
 
 impl ListenFilter {
-    /// Whether a call of talkgroup `tg` of the system `system` is what this wants.
-    pub fn matches(&self, system: SystemId, tg: u32) -> bool {
-        self.system.is_none_or(|s| s == system) && self.talkgroup.is_none_or(|t| t == tg)
+    /// Whether a call to `to` on the system `system` is what this wants: a talkgroup's isn't a private call to
+    /// the radio of its number.
+    pub fn matches(&self, system: SystemId, to: Callee) -> bool {
+        self.system.is_none_or(|s| s == system) && self.talkgroup.is_none_or(|t| Callee::of(t, self.unit_to_unit) == to)
     }
 
-    /// Whether a `listen` of `filters` wants a call of talkgroup `tg` of the system `system`:
+    /// Whether a `listen` of `filters` wants a call to `to` on the system `system`:
     /// any of them matches it, or there are none (every call).
-    pub fn wanted(filters: &[ListenFilter], system: SystemId, tg: u32) -> bool {
-        filters.is_empty() || filters.iter().any(|f| f.matches(system, tg))
+    pub fn wanted(filters: &[ListenFilter], system: SystemId, to: Callee) -> bool {
+        filters.is_empty() || filters.iter().any(|f| f.matches(system, to))
     }
 }
 
@@ -1422,10 +1432,16 @@ mod tests {
         let c = Command::parse(r#"{"type":"listen","on":true,"filters":[{"system":3,"talkgroup":101},{"system":5}],"codec":"opus"}"#).unwrap();
         let Command::Listen { filters, codec, .. } = c else { panic!() };
         assert_eq!(codec.as_deref(), Some("opus"));
-        assert_eq!(filters, vec![ListenFilter { system: Some(SystemId(3)), talkgroup: Some(101) }, ListenFilter { system: Some(SystemId(5)), talkgroup: None }]);
-        let w = |s, tg| ListenFilter::wanted(&filters, SystemId(s), tg);
+        assert_eq!(filters, vec![ListenFilter { system: Some(SystemId(3)), talkgroup: Some(101), unit_to_unit: false }, ListenFilter { system: Some(SystemId(5)), ..Default::default() }]);
+        let w = |s, tg| ListenFilter::wanted(&filters, SystemId(s), Callee::Group(tg));
         assert!(w(3, 101) && !w(3, 102) && w(5, 7) && !w(8, 101));
-        assert!(ListenFilter::wanted(&[], SystemId(8), 7), "none: every call");
+        assert!(ListenFilter::wanted(&[], SystemId(8), Callee::Group(7)), "none: every call");
+        // A private call: every call's and its system's, and its radio's when that's asked for; never a talkgroup's.
+        let u = |f: &[ListenFilter], s, unit| ListenFilter::wanted(f, SystemId(s), Callee::Radio(unit));
+        assert!(!u(&filters, 3, 101) && u(&filters, 5, 101) && u(&[], 8, 101));
+        let c = Command::parse(r#"{"type":"listen","on":true,"filters":[{"system":3,"talkgroup":101,"unitToUnit":true}]}"#).unwrap();
+        let Command::Listen { filters: radio, .. } = c else { panic!() };
+        assert!(u(&radio, 3, 101) && !u(&radio, 3, 102) && !ListenFilter::wanted(&radio, SystemId(3), Callee::Group(101)));
         assert!(Command::parse(r#"{"type":"listen","on":true,"filters":[{"system":"dcfd"}]}"#).is_err(), "a system is named by its id");
         let Command::Listen { codec, .. } = Command::parse(r#"{"type":"listen","on":true,"codec":"flac2"}"#).unwrap() else { panic!() };
         assert_eq!(codec.as_deref(), Some("flac2"));

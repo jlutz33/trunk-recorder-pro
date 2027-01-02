@@ -7,13 +7,14 @@
 //! voice is decrypted (AMBE frame f of a superframe: 4 per 4V burst, then
 //! the 2V's two).
 
-use super::frames::{AirBits, Codec, VoiceFrame, MAX_GAP_S};
+use super::frames::{AirBits, Codec, MAX_GAP_S};
 use super::calls::Flags;
 use super::taps::{Tap, TapPiece, TapSet};
 use super::tracker::air_frame;
+use super::vocoder::{Sent, Vocoder};
 use super::voice::{CipherId, Crypt, Encryption, TrackerOut};
 use crate::ambe::{air_bits, decode_vcw};
-use crate::mbe::{self, Kind, FRAME_SAMPLES};
+use crate::mbe;
 use crate::p25::alias::{is_alias_msg, AliasLc, MacAliases};
 use crate::p25::crypt::{next_mi, prev_mi, Keyring, Phase};
 use crate::p25::gps;
@@ -89,7 +90,7 @@ struct Ambe {
 }
 
 struct Slot {
-    dec: mbe::Decoder,
+    dec: Vocoder,
     active: bool,
     /// Its encryption: the syncs the MAC_PTT and each 2V burst's ESS bring.
     crypt: Crypt,
@@ -110,7 +111,7 @@ struct Slot {
     last_burst: Option<(usize, f64)>,
     /// Those it counted at a FACCH, for the next voice burst to tell.
     missing: u32,
-    /// Frames that never arrived, not yet told with the frame after them ([`VoiceFrame::lost`]).
+    /// Frames that never arrived, not yet told with the frame after them ([`Sent::lost`]).
     lost: u32,
     /// Voice held until the superframe's ESS: of unknown encryption (joined with no MAC_PTT), or
     /// encrypted with no sync (joined late, or the last one lost). The ESS
@@ -132,9 +133,9 @@ struct Slot {
 }
 
 impl Slot {
-    fn new(rng: mbe::Rng) -> Self {
+    fn new(rng: mbe::Rng, sound: mbe::Sound) -> Self {
         Slot {
-            dec: mbe::Decoder::new(rng, mbe::Sound::default()),
+            dec: Vocoder::new(rng, sound),
             active: false,
             crypt: Crypt::new(Phase::Two),
             first4v: None,
@@ -199,9 +200,8 @@ impl Slot {
     }
 
     /// One AMBE frame:
-    /// decrypted when it must be and can be, then vocoded. Returns whether
-    /// the vocoder took it for something other than voice.
-    fn voice(&mut self, c: usize, a: Ambe, out: &mut Vec<(usize, TrackerOut)>) -> bool {
+    /// decrypted when it must be and can be, then vocoded.
+    fn voice(&mut self, c: usize, a: Ambe, out: &mut Vec<(usize, TrackerOut)>) {
         let Ambe { f, mut bits, mut errs, lost, air } = a;
         self.lost += lost;
         let mut erased = false;
@@ -215,25 +215,18 @@ impl Slot {
                 }
                 // Too many errors to be voice: repeats, then mutes.
                 _ if self.crypt.decrypting => (bits, errs, erased) = ([0; 49], 99, true),
-                _ => return false,
+                _ => return,
             }
         }
-        let mut buf = [0f32; FRAME_SAMPLES];
-        let kind = self.dec.ambe(&bits, errs, &mut buf);
-        mbe::to_limited(&mut buf);
-        let frame = VoiceFrame { codec: Codec::Ambe, bits: bits.to_vec(), e0: 0, errs, erased, kind, tone: self.dec.tone_played(kind), lost: Some(std::mem::take(&mut self.lost)), air: Some(air) };
-        out.push((c, TrackerOut::Audio(buf.to_vec(), frame)));
-        kind != Kind::Voice
+        out.push((c, self.dec.ambe(&bits, Sent { e0: 0, errs, erased, lost: std::mem::take(&mut self.lost), air })));
     }
 
     /// Vocode the voice held for a sync (`clear`: none says it's encrypted,
     /// so it plays; else it is decrypted or muted as it can be).
-    fn release_held(&mut self, c: usize, out: &mut Vec<(usize, TrackerOut)>) -> u64 {
-        let mut bad = 0;
+    fn release_held(&mut self, c: usize, out: &mut Vec<(usize, TrackerOut)>) {
         for a in std::mem::take(&mut self.held) {
-            bad += self.voice(c, a, out) as u64;
+            self.voice(c, a, out);
         }
-        bad
     }
 
     /// What a sync says the voice is.
@@ -268,15 +261,14 @@ impl Slot {
     /// The transmission is over (MAC_END_PTT, hangtime, idle): voice still
     /// waiting for a sync that won't come goes out (or is dropped). (Its
     /// talker stays named, for what comes after: [`Slot::start`] forgets it.)
-    fn end(&mut self, c: usize, keys: &Option<Arc<Keyring>>, out: &mut Vec<(usize, TrackerOut)>) -> u64 {
-        let bad = self.release_held(c, out);
+    fn end(&mut self, c: usize, keys: &Option<Arc<Keyring>>, out: &mut Vec<(usize, TrackerOut)>) {
+        self.release_held(c, out);
         if self.active {
             out.push((c, TrackerOut::Ended));
         }
         self.active = false;
         self.set_es(None, keys);
         self.last_vb = None;
-        bad
     }
 }
 
@@ -290,9 +282,6 @@ pub struct TdmaTracker {
     pub soft: bool,
     /// The taps on: [`Tap::VoiceAir`] is this decoder's.
     pub taps: TapSet,
-    /// Vocoder frames / repeated, muted or erased, over the channel's life.
-    pub frames: u64,
-    pub bad_frames: u64,
     /// Scrambled bursts that waited for the key (WACN / System ID / NAC) in vain.
     pub undecodable: u64,
     /// Slot packets waiting for the key (with their times, s; [`KEY_WAIT_S`]).
@@ -324,27 +313,19 @@ impl TdmaTracker {
         }
     }
 
-    /// `keys`: the system's, to decrypt the voice it has keys for.
-    pub fn new(seed: u32, keys: Option<Arc<Keyring>>) -> Self {
+    /// Its decoded voice as `sound` plays it; `keys`: the system's, to decrypt the voice it has keys for.
+    pub fn new(seed: u32, sound: mbe::Sound, keys: Option<Arc<Keyring>>) -> Self {
         TdmaTracker {
-            slots: [Slot::new(mbe::lcg(seed)), Slot::new(mbe::lcg(seed ^ 0x5a5a_5a5a))],
+            slots: [Slot::new(mbe::lcg(seed), sound), Slot::new(mbe::lcg(seed ^ 0x5a5a_5a5a), sound)],
             mask: None,
             key: None,
             keys,
             soft: true,
             taps: TapSet::NONE,
-            frames: 0,
-            bad_frames: 0,
             undecodable: 0,
             waiting: VecDeque::new(),
             mac_pdus: 0,
         }
-    }
-
-    /// Its decoded voice as `sound` plays it.
-    pub fn sounding(mut self, sound: mbe::Sound) -> Self {
-        self.slots.iter_mut().for_each(|s| s.dec.set_sound(sound));
-        self
     }
 
     /// The talkgroup logical channel `c`'s transmission is for (its MAC_PTT's,
@@ -486,13 +467,12 @@ impl TdmaTracker {
             // Its ESS, the sync for the superframe after it, is gone with it:
             // wait for the next good one. Voice held for it can't be
             // decrypted now; of unknown encryption, it isn't played.
-            s.crypt.es_next = None;
+            s.crypt.sync_lost();
             s.ess_b = [None; 4];
-            s.set_es(None, keys);
             if s.crypt.voice == Encryption::Unknown {
                 s.held.clear();
             }
-            self.bad_frames += s.release_held(c, out);
+            s.release_held(c, out);
         }
         let mut lost = std::mem::take(&mut s.missing) + s.missed(pos, t);
         if skipped_2v {
@@ -517,13 +497,12 @@ impl TdmaTracker {
                     }
                 }
             }
-            self.bad_frames += s.release_held(c, out);
+            s.release_held(c, out);
         }
         let at: &[usize] = if kind == BURST_4V { &VCW_AT_4V } else { &VCW_AT_2V };
         for (j, &a) in at.iter().enumerate() {
             let (d, r) = (&x[a..a + VCW_DIBITS], rel.map(|r| &r[2 * a..2 * (a + VCW_DIBITS)]));
             let v = decode_vcw(d, r);
-            self.frames += 1;
             // Its frame of the superframe (none where the count is off).
             let f = match kind {
                 BURST_2V => Some(16 + j),
@@ -531,13 +510,13 @@ impl TdmaTracker {
             };
             if self.taps.has(Tap::VoiceAir) {
                 let note = air_frame(f, v.errs, 0, false, &s.crypt);
-                out.push((c, TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Ambe, &v.bits, &note))));
+                out.push((c, TrackerOut::Tap(TapPiece::frame(Tap::VoiceAir, Codec::Ambe, &v.bits, &note).after(lost))));
             }
             let a = Ambe { f, bits: v.bits, errs: v.errs, lost: std::mem::take(&mut lost), air: air_bits(d, r, &v) };
             if s.crypt.voice == Encryption::Unknown || (s.crypt.voice.encrypted() && s.crypt.keystream().is_none() && keys.is_some()) {
                 s.held.push(a);
             } else {
-                self.bad_frames += s.voice(c, a, out) as u64;
+                s.voice(c, a, out);
             }
         }
         if kind == BURST_2V {
@@ -586,7 +565,7 @@ impl TdmaTracker {
                 // co-channel system's isn't this one's (BBAC-1 §7.3.3.1).
                 let end = parse_mac_end_ptt(&pdu.bytes);
                 if self.key.is_none_or(|(nac, _, _)| nac as u16 == end.color_code) {
-                    self.bad_frames += s.end(c, keys, out);
+                    s.end(c, keys, out);
                 }
             }
             _ => {
@@ -636,7 +615,7 @@ impl TdmaTracker {
         // Between transmissions: the last is over, and the next starts afresh
         // (BBAC-1 §7.3.3.2, §7.3.4).
         if matches!(pdu.opcode, MAC_HANGTIME | MAC_IDLE) && s.active {
-            self.bad_frames += s.end(c, keys, out);
+            s.end(c, keys, out);
         }
     }
 }
@@ -672,7 +651,7 @@ mod tests {
     }
 
     fn hear(packets: &[(Packet, f64)], keys: Option<Arc<Keyring>>) -> Heard {
-        let mut t = TdmaTracker::new(1, keys);
+        let mut t = TdmaTracker::new(1, mbe::Sound::default(), keys);
         t.set_key(SEED.0, SEED.1, SEED.2);
         let mut out = Vec::new();
         for (p, at) in packets {
@@ -776,7 +755,7 @@ mod tests {
     fn frames_that_never_arrived_are_counted() {
         let cipher = (es(ALGID_AES_128, 0x4319), vec![3; 16]);
         let lost = |tx: &Tx2, p: &[(Packet, f64)]| -> Vec<(usize, u32)> {
-            let mut t = TdmaTracker::new(1, tx.cipher.as_ref().map(|(e, k)| keyring(e.algid, e.keyid, k)));
+            let mut t = TdmaTracker::new(1, mbe::Sound::default(), tx.cipher.as_ref().map(|(e, k)| keyring(e.algid, e.keyid, k)));
             t.set_key(SEED.0, SEED.1, SEED.2);
             let voice = outs(&mut t, p).into_iter().filter_map(|o| if let TrackerOut::Audio(_, f) = o { Some(f) } else { None }).inspect(|f| {
                 // As received, its errors are the frame's.
@@ -807,13 +786,24 @@ mod tests {
         }
     }
 
+    /// A fade that takes a superframe's ESS with it: the voice after it is told decrypted again, for whoever took
+    /// it for another transmission's.
+    #[test]
+    fn voice_after_a_fade_is_told_decrypted_again() {
+        let t = tx(Some((es(ALGID_AES_128, 0x4319), vec![3; 16])), 5);
+        for (gone, told) in [(0..0, 1), (6..7, 1), (9..10, 2), (6..14, 2)] {
+            let p: Vec<_> = t.packets().into_iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, p)| p).collect();
+            assert_eq!(hear(&p, Some(keyring(ALGID_AES_128, 0x4319, &[3; 16]))).decrypted, told, "{gone:?}");
+        }
+    }
+
     /// One transmission's end and the next one's start missed: what's between isn't lost voice when the
     /// slot was granted for another talkgroup by then, or the next one's superframe is seen to begin elsewhere.
     #[test]
     fn quiet_between_transmissions_is_not_lost_voice() {
         let tx = tx(None, 2);
         let lost = |first: usize, regranted: bool| -> u32 {
-            let mut t = TdmaTracker::new(1, None);
+            let mut t = TdmaTracker::new(1, mbe::Sound::default(), None);
             t.set_key(SEED.0, SEED.1, SEED.2);
             t.listen([Some(100), None]);
             let mut o = outs(&mut t, &tx.packets());
@@ -845,7 +835,7 @@ mod tests {
     }
 
     fn tracker() -> TdmaTracker {
-        let mut t = TdmaTracker::new(1, None);
+        let mut t = TdmaTracker::new(1, mbe::Sound::default(), None);
         t.set_key(SEED.0, SEED.1, SEED.2);
         t
     }
@@ -1004,7 +994,7 @@ mod tests {
         let nsb = [0x7b, 0x01, (w >> 12) as u8, (w >> 4) as u8, ((w & 0xf) << 4 | sy >> 8) as u8, sy as u8, 0x10, 0x01, 0x70, (cc >> 8) as u8, cc as u8];
         let tx = tx(None, 1);
         let heard = |p: u8| {
-            let mut t = TdmaTracker::new(1, None);
+            let mut t = TdmaTracker::new(1, mbe::Sound::default(), None);
             let mut pk = vec![(tx.mac_packet(0, BURST_FACCH_U, &[&[MAC_ACTIVE << 5 | 7 << 2 | p][..], &nsb].concat(), None), 0.0)];
             pk.extend(tx.packets());
             outs(&mut t, &pk).into_iter().filter(|o| matches!(o, TrackerOut::Audio(..))).count()
@@ -1034,7 +1024,7 @@ mod tests {
         let tx = tx(None, 1);
         let (w, sy, cc) = (SEED.2, SEED.1, SEED.0);
         let nsb = [0x7b, 0x01, (w >> 12) as u8, (w >> 4) as u8, ((w & 0xf) << 4 | sy >> 8) as u8, sy as u8, 0x10, 0x01, 0x70, (cc >> 8) as u8, cc as u8];
-        let mut t = TdmaTracker::new(1, None);
+        let mut t = TdmaTracker::new(1, mbe::Sound::default(), None);
         let mut p = vec![(tx.mac_packet(0, BURST_FACCH_U, &pdu(MAC_ACTIVE, 7, &nsb), None), 0.0)];
         p.extend(tx.packets());
         let heard = outs(&mut t, &p).into_iter().filter(|o| matches!(o, TrackerOut::Audio(..))).count();
@@ -1046,7 +1036,7 @@ mod tests {
     #[test]
     fn voice_waits_for_the_scrambling() {
         let tx = tx(None, 1);
-        let mut t = TdmaTracker::new(1, None);
+        let mut t = TdmaTracker::new(1, mbe::Sound::default(), None);
         let audio = |o: &[TrackerOut]| o.iter().filter(|o| matches!(o, TrackerOut::Audio(..))).count();
         let p = tx.packets();
         let (first, rest) = p.split_at(p.len() / 2);
@@ -1059,14 +1049,14 @@ mod tests {
     #[test]
     fn packets_wait_for_the_scrambling_only_so_long() {
         let p = tx(None, 1).packets();
-        let mut t = TdmaTracker::new(1, None);
+        let mut t = TdmaTracker::new(1, mbe::Sound::default(), None);
         outs(&mut t, &p);
         assert_eq!(t.undecodable, 0, "all waiting");
         t.flush(&mut Vec::new());
         let lost = t.undecodable;
         assert!(lost > 0);
         // A packet this much later: the others have waited long enough.
-        let mut t = TdmaTracker::new(1, None);
+        let mut t = TdmaTracker::new(1, mbe::Sound::default(), None);
         let late = (p[0].0.clone(), p[p.len() - 1].1 + KEY_WAIT_S + 0.1);
         outs(&mut t, &[p.as_slice(), &[late]].concat());
         assert_eq!(t.undecodable, lost);

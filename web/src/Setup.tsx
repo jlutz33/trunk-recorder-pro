@@ -28,6 +28,7 @@ import {
   resolvedCenters,
   autoTuneOn,
   sameOnTheAir,
+  sitesHeard,
   siteActive,
   siteNameOf,
   receiverOf,
@@ -3213,7 +3214,7 @@ export function SystemCard(props: { c: Config; i: number }) {
   // What it can't be recorded without.
   const lacks = systemLacks(sys);
   // Systems set up apart that announce this one on the air.
-  const same = sameOnTheAir(c, app.status?.systems ?? []).flatMap(([a, b]) => (a === sys ? [b] : b === sys ? [a] : []));
+  const same = sameOnTheAir(c, sitesHeard(app.status?.systems ?? [])).flatMap(([a, b]) => (a === sys ? [b] : b === sys ? [a] : []));
 
   // (Asked in a dialog: whether its data in the store goes too. `true`: removing its only site.)
   const [removing, setRemoving] = useState<boolean | null>(null);

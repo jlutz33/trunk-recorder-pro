@@ -90,6 +90,11 @@ impl Patches {
         out
     }
 
+    /// Every talkgroup patched with the one a call is to ([`Self::members_of`]): none for a radio called.
+    pub fn of(&self, to: super::calls::Callee) -> Vec<u32> {
+        to.group().map_or_else(Vec::new, |tg| self.members_of(tg))
+    }
+
     /// The patches standing now: (supergroup, the others patched into it), by supergroup.
     pub fn active(&self) -> Vec<(u32, Vec<u32>)> {
         let mut out: Vec<(u32, Vec<u32>)> = self

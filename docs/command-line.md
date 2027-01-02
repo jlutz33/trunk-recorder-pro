@@ -87,8 +87,9 @@ double-clicked the app twice), the new one opens the browser on the running one 
 something else has the port, it stops with `Port 8080 is in use by another program. Start with
 --port <another port>.`
 
-**Started from Finder, Explorer or a desktop launcher**, a startup failure also shows a dialog
-(macOS) or a desktop notification (Linux, via `notify-send`), since there's no terminal to read.
+**Started from Finder or a desktop launcher**, a startup failure also shows a dialog (macOS) or a
+desktop notification (Linux, via `notify-send`), since there's no terminal to read. On Windows, one started
+with `--tray` (`trunk-pro-launcher.exe` does) shows a dialog.
 
 ### Stopping, and signals
 

@@ -204,7 +204,8 @@ yet. Sign in if you haven't, then paste its RadioReference page (or its number),
   marked has every frequency as a possible control channel. P25 sites keep their RFSS, site number and
   NAC (and the System ID and WACN, when the system has just one). EDACS and LTR sites take their channels
   by LCN, and DMR and NXDN sites watch the other frequencies. SmartNet 800 and 900 MHz sites get their
-  band plan;
+  band plan. On other bands each system has its own: a new site takes that of the system it's added to, and a new system has
+  **Record** off until you fill in its [numbers](../guides/smartnet.md#custom-obt-band-plans);
 - **Near**: tick only the sites within some miles of a town or ZIP code, by where RadioReference puts
   them. **Check which I can hear** listens to them first;
 - its kind, from RadioReference's (a kind it doesn't recognise, it asks);

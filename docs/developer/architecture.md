@@ -70,7 +70,7 @@ runs in a desktop process and in a Web Worker and gives bit-identical calls on t
 | `finish-N` | 1–3 | The finish pool: writes every file of a call's plan (.json, .wav, .m4a, frames), sends `concluded`, hands calls to the plugin host and the Archive. Each has its own queue, and a talkgroup's calls always go to the same one, so they're finished in the order they were saved. |
 | `plugin-<id>` + writer + stderr reader | per plugin process | Supervises one plugin child process, feeds its stdin, reads its stdout/stderr. `plugin-hold` keeps what plugin delays hold back. |
 | tokio runtime | pool | The axum web server; one task per WebSocket client, one listener per interface. |
-| `monitor`, `net-probe`, `spotlight`, `reach` | one each | Samples the computer and plugins every 2 s; TCP connectivity checks every 15 s; the Spotlight check of the recordings folder; once a minute, Tailscale and cloudflared asked what leads to the built-in interface ([`reach`](../../crates/trunk-pro/src/reach.rs)). |
+| `monitor`, `net-probe`, `spotlight`, `reach` | one each | Samples the computer and plugins every 2 s; TCP connectivity checks every 15 s; the Spotlight check of the recordings folder (where calls go in it); once a minute, Tailscale and cloudflared asked what leads to the built-in interface ([`reach`](../../crates/trunk-pro/src/reach.rs)). |
 | `stats-load`, `stats-store` | one each | Load/append stats rollups. |
 | `db-writer`, `db-backfill` | one each | The store's one writer; bringing the store up to date with the capture folder. |
 | `recent` | at start | With the store off: fill the live call list from the newest calls on disk. |
@@ -218,7 +218,9 @@ Stages in order. Thread in brackets.
    with "isn't answering" and the device refused until the stuck open ends, so one wedged radio
    doesn't hold up the others. The radios found are one record for every kind, `trunk_app::protocol::FoundRadio`
    (`kind`, `by`, `id`, `label`, `caps`…), which each driver's `found()` builds and `radio::radios` gathers into the
-   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. A driver
+   one `radios` message (control access) with the drivers' `DriverState`; listing never opens a radio. Those told to
+   every connection (a search, the config's network radios, a SoapyRemote server) go through `radio::Listings`: only the
+   newest begun is told, and it does what those it overtook were to. A driver
    writes a radio's id one way, for the list and for opening it (Airspy's `serial_id`, HackRF's `spec_serial` and
    `open_spec`), and a test of each holds what it lists to what its open takes (#419: a HackRF was opened by the
    whole spec its list gave, which its open refuses). Two facts
@@ -637,7 +639,8 @@ learned and left out (`LineWatch`).
    a call is filed under is the row's `talkgroup`, else the talkgroup the air named, else the
    frequency default (kHz, then kHz×10 + k); a row never overwrites it for being one of several.
    The air's talkgroup is kept as `talkgroup_ota`, and a new one within an open call still starts
-   a new call. A private call (DMR, NXDN) under the air's number is `unit_to_unit`: that number is a radio's.
+   a new call. A private call (P25, DMR, NXDN) under the air's number is `unit_to_unit`: that number is a radio's, and the
+   radio called answering (`Call::answered`) is the same call.
 7. A conventional call is the engine's `Call` (no site; its `voice` from the channel's mode, a
    DMR call on its slot from the start), and conventional reports through the engine's own
    `Event`s (`ConvOut::Event`), link control applied as for a trunked call
@@ -666,6 +669,8 @@ short key-up still settles.
 
 ### 4.8 Vocoders and saving
 
+- `trunk/vocoder.rs`: `Vocoder`, every `mbe/` decoder's way from a codeword (`Sent`: its errors, what was lost before it, its bits
+  as received) to `TrackerOut::Audio`, its sound and the `VoiceFrame` beside it. TETRA's ACELP has its own.
 - `mbe/`: IMBE 7200×4400 (P25 Phase 1, ProVoice) and AMBE+2 3600×2450 (Phase 2, DMR, NXDN), with
   TIA-102.BABA-A concealment. 160 samples (20 ms) at 8 kHz per frame. Two halves: a frame's bits →
   the speech model's parameters (`Parms`: pitch, each harmonic's magnitude and whether it's voiced),
@@ -721,14 +726,16 @@ short key-up still settles.
   analog level. What has a gain of its own is its `loudness::Parts`: the whole call, or with `normalizeBy` "transmission"
   each transmission (`Recorded::tx`, which `trim` keeps in step with the saved audio, and where the system named another radio
   within one: `Held::talks`) and each tone pattern, as its kind says (`inband::pattern::Levelled`: a long tone alone, which may be a
-  whistle, no more than the speech around it; a lone beep as the speech). No tone counts in the speech's level. A transmission with
+  whistle, no more than the speech around it; a lone beep as the speech; either of its own when it's known to be somebody's,
+  one of the system's signals or named by the vocoder's tone frames: `inband::signal::known`). No tone counts in the speech's level. A transmission with
   nobody talking (`dsp::content::somebody_talking`, judged on the audio as received, so the cleaned copy is levelled
   alike) or too little speech has the gain of the call's speech. The gain moves between them over 10 ms, outside the tones and, of
   two transmissions, in the one with the higher gain;
 - it makes the call's record (`record::call_record`): a `CallRecord`, the plugin SDK's type, with
   Trunk Recorder's fields plus `signal`, `noise`, `snr` from `Reception`, `clean_voice_pct`,
   `errorList`, `lost_frames` (`FrameErrors`, from each frame's `lost`: P25's trackers count what was missed
-  by their own superframes (Phase 1 by `VoiceTracker::goes_on`), the other decoders with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
+  by their own superframes (Phase 1 by `VoiceTracker::goes_on`), TETRA's by its
+  frame numbers, DMR, NXDN and ProVoice with `frames::VoiceGaps`), `freq_error`. The same typed record goes to the file, the call store and the
   plugins; the finish thread serialises it once (`CallRecord::to_json`), byte for byte as Trunk
   Recorder's files have it (flags as 0 / 1).
 
@@ -790,10 +797,12 @@ call's audio leaves a decoder. (IQ is not a tap: it is what the chain starts fro
 - **Streams.** The channel's owner (`Channel` for trunked, `Open` for conventional) has a
   `taps::Streams`, which sifts the pieces out of the decoder's output, and makes of each tap and
   slot a stream per transmission: `TapChunk`s numbered `seq`, `first` and `last` marked, ended by
-  `TrackerOut::Ended`, `TRANSMISSION_GAP_S` idle, `MAX_STREAM_S`, or the channel closing. Some
+  `TrackerOut::Ended`, `TRANSMISSION_GAP_S` idle, `MAX_STREAM_S`, or the channel closing. A digital voice stream is divided
+  where its call is (`frames::after_fade`, `TapPiece::faded`): idle, it waits for the next piece, or `FADE_S`. Some
   taps are made here from outputs there already (`voice.frames` and `voice.errors`, from
-  `TrackerOut::Audio`; a `voice.frames` stream is marked `decrypted` from the first frame after
-  the decoder said the voice is encrypted or that it decrypted it, to its end).
+  `TrackerOut::Audio`; `voice.frames` chunks are marked `decrypted` from the first frame after
+  the decoder said the voice is encrypted or that it decrypted it, until it says the transmission is over or the voice
+  clear: a gap says neither, and `shareDecrypted` goes by the mark).
   Chunks leave as `Event::Tap`.
 - **Which are on.** `Session::set_taps` gives the engine each system's set: the config's rows
   (`recording.taps`, saved to files) and the topics plugins subscribe to (`PluginTopics::taps`).
@@ -963,7 +972,7 @@ radio that set the call up: it names a call's talker only while nothing else has
 |---|---|
 | `Grant` | `grant(m)` |
 | `Update` | `grant(m)` (because `new_call_from_update` is always true in the app) |
-| `UuVGrant`, `PhoneGrant` | `grant(m, unit-to-unit)` if `recordUnitToUnit` |
+| `UuVGrant`, `PhoneGrant` | `grant(m)` if `recordUnitToUnit` |
 | `UuVUpdate`, `PhoneUpdate` | `update(m)` if `recordUnitToUnit` |
 | `UuVGrant`, `PhoneGrant` otherwise | ends a call still holding the channel for another conversation (`reassigned`) |
 | `PatchAdd` | add to `Patches`; calls fold in patch members; a call skipped as unknown talkgroup is re-admitted |
@@ -972,8 +981,11 @@ radio that set the call up: it names a call's talker only while nothing else has
 
 `CallManager::handle` takes the site's system's `Policy` (its talkgroups, and whether it has
 keys) with each step, so a talkgroup file edited while recording reaches every site from one
-place. A call's identity is (talkgroup, frequency, its place on the channel: Phase 2 or not, the
-slot). `grant()` ignores `freq_hz == 0`; if a matching call exists it is refreshed
+place. A call's identity is (who it is to, frequency, its place on the channel: Phase 2 or not, the
+slot). Who it is to is a `Callee` (the plugin SDK's: `Group` or `Radio`, from `Call::callee`, `Message::callee`,
+`CallRecord::callee`; the page's `callee.ts`): groups and radios are numbered apart, so what matches, looks up or names a
+call goes by that, never by `talkgroup` alone. A radio called has no name from the talkgroup file, no patches and no place in
+the registry's talkgroups, in what's shared with the directory or in a `talkgroup` filter. `grant()` ignores `freq_hz == 0`; if a matching call exists it is refreshed
 (`last_update_s`, patches, encrypted/emergency latch, a new source unit). A talkgroup is only in
 one place at a time, so if it has no matching call but is already recording one on a different
 channel and still mid-transmission (last audio within `TRANSMISSION_GAP_S`), that call **follows
@@ -1166,12 +1178,14 @@ what's queued after it in that pass) goes to the new call. The talkers announced
 audio (a grant before its voice) move with it. A gap the decoder says was a fade, with no talker
 announced in it, divides nothing (`frames::after_fade`: the next frame's `lost` counts voice that was this
 transmission's and never arrived). That one answer serves `CallConfig::new_transmission`, trunked and
-conventional, and the recording's own `Transmissions`; its rest, split off, would be a transmission no other
+conventional, the recording's own `Transmissions`, and the taps' `Streams`; its rest, split off, would be a transmission no other
 site has. Each decoder judges by what its protocol gives, up to `MAX_GAP_S` (1 s): frames on the last one's
 grid, a superframe that goes on, no data burst or terminator between. A P25 Phase 1 radio's LDUs keep a beat
 of its own, LDU1 and LDU2 in turn, so it is known again after 3 s (`VoiceTracker::goes_on`). On Phase 2, DMR and
 TETRA the site's slots keep one beat whoever talks, so the same radio keying up again within the second, its
-terminator and header both missed, passes for a fade. ProVoice sends no terminator: its frames' stopping ends
+terminator and header both missed, passes for a fade. Link control says "encrypted" again and again, a gap or no: what it says
+in a fade is of the transmission going on (`Transmissions::note`), unless it says otherwise than that one is, and the decoder tells
+`Decrypted` again after one. ProVoice sends no terminator: its frames' stopping ends
 it only after `MAX_GAP_S`. Analog voice ends on the gap.
 
 The recorder is freed in `Core::conclude`, at the end of the block, when the recording is
@@ -1459,7 +1473,9 @@ permission denied with who owns the nearest folder and who the app runs as and t
 `chown` to fix it, macOS privacy, read-only, full, not a folder, gone, and on Windows a folder
 under Program Files. The config, call store, logs, sign-in files, plugin and interface installs,
 held calls, IQ captures and the spool all say it that way; a caller adds only what's its own
-(an install: that plugins go beside the config file). Left out on purpose: the cleanup of
+(an install: that plugins go beside the config file). What a kill in the middle of `write_atomic` leaves
+(`.config.json.<pid>-<n>.tmp`) is deleted at startup once it's an hour old, in the folders such files are written to
+(`clear_temporary`). Left out on purpose: the cleanup of
 temporary files (best effort) and the developer tools' own output paths.
 
 **Folders** (`folder.rs`). Every file of a call goes into the recordings folder (or the spool)
@@ -1467,8 +1483,9 @@ through its `Folder`: `write`, `prepare` (an encoder's output) and `move_in` (ou
 Each is also checked with a file of its own (`probe`: written, synced, deleted) at startup and when
 its path changes (`apply_config`, on a thread of its own, since a network share can hang; the new
 place's check doesn't wait for the old one's, whose answer is then dropped: `newest::Newest`). The
-recordings folder is checked where calls go: each system's leading folders of plain text in its
-file name format (`call_folders`: `p25/` of `p25/{short_name}/…`), the folder itself only when a
+recordings folder is checked where calls go: the leading folders of plain text in the file name format of
+each system that's on (`call_folders`: `p25/` of `p25/{short_name}/…`; `Folder::dirs`, which the Spotlight check goes by
+too; `Folder::put` sets them and the path together), the folder itself only when a
 format starts with a token, so a folder locked against writes with shares mounted in it isn't
 reported (#447); after
 that the calls' own writes are the check, and the first one that works says it's back. Checks and
@@ -1658,7 +1675,7 @@ call JSON + WAV on disk → `HostMessage::CallConcluded` → plugin → `PluginM
 | `priority` | u8 | |
 | `duplex`, `mode` | bool | |
 | `start_s`, `last_update_s`, `last_audio_s` | f64 | sample-clock times |
-| `sources` | `Vec<CallSource { src: u32, time_s: f64, flags: Flags, audio_pos, position }>` | units heard; `Flags { emergency, encrypted, duplex, packet, priority }` is what each one's transmission said of itself (the grant's service options, then link control's / Phase 2's voice channel user messages) |
+| `sources` | `Vec<CallSource { src: u32, time_s: f64, flags: Flags, audio_pos, position, signal, by_signal }>` | units heard; `Flags { emergency, encrypted, duplex, packet, priority }` is what each one's transmission said of itself (the grant's service options, then link control's / Phase 2's voice channel user messages); `signal` is the analog signalling its ID came in (MDC1200 …; none: the system's own), and `by_signal` that it named the radio first, not the system |
 | `talkgroup_info` | `Option<Talkgroup>` | from the talkgroup file |
 | `patched_talkgroups` | `Vec<u32>` | |
 | `ran`, `nac` | options | NXDN RAN; conventional P25 NAC |
@@ -2338,11 +2355,11 @@ an older one upgraded, with its `notes`), `configTalkgroups` (the talkgroup file
 config held), `configProblem` (`Config::problem`), `configNameProblem`, `configCenters`
 (`resolved_centers`), `configReceivers` (`Config::receivers`), `configSources` (each source's label and `Source::title`, for showing), `configFreeSourceId` (the id a source added now is given),
 `placeSources` (`place_sources`), `usableHalfWidth`, `channelsParse` /
-`channelsWrite` (the channel CSV) and `systemLacks` (`Site::lacks`: what Start refuses a site without, an EDACS channel list or SmartNet plan numbers; its card says it). Where a site heard on the air belongs, for the scan, its neighbours and the discovered list alike: `homeOf` (`sites::home_of`). For signals found on the air: `Owners` (`Config::owner_of` and
-`Config::maybe_of`, and where a conventional channel goes: `homes.rs` `channel_home`, `channels_fit`, `channels_missed` and `records_beside`; kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
+`channelsWrite` (the channel CSV) and `systemLacks` (`Site::lacks`: what Start refuses a site without, an EDACS channel list or SmartNet plan numbers; its card says it). Where a site heard on the air belongs, for the scan, its neighbours and the discovered list alike: `homeOf` (`sites::home_of`); which system an imported one is, by the same rule: `systemListed` (`sites::system_listed`). What the running sites say of themselves, for all of these, is gathered once (`sitesHeard` in `web/src/config.ts`), without a site that hears another (`mismatch`). For signals found on the air: `Owners` (`Config::owner_of` and
+`Config::maybe_of`, and where a conventional channel goes: `homes.rs` `channel_home`, `channels_fit`, `channels_missed`; and `records_beside`, whether a system or site just added, trunked or not, can be recorded beside what's on; kept per config, so an edit not saved yet counts), `channelHz` (`found::channel_hz`), `fccKey`,
 `licenseSignals` (`licenses::of_signals`) and `monitoredKinds` (`Kind::monitored`). For sites and their names: `mayName`
 (`names::may_name`), `cleanSiteName`, `configFreeSiteName` (`Config::free_site_name`), `siteAgrees` (`Identity::same_site`),
-`sitesListed` (`sites::sites_listed`), `smartnetFixedPlan` (`smartnet::plan::fixed_plan`) and `configSystemIds`
+`sitesListed` (`sites::sites_listed`), `smartnetPlan` (`smartnet::plan::usual_plan`) and `configSystemIds`
 (`Config::assign_system_ids`). For plugins: `DelayRules` (`Delays::in_effect`, kept per config), `copyLabel` /
 `parseLabel` (`CopyId`), `newPluginSetup` and `addCopy` (`PluginSetup`), `configDropGoneCopies`, `configHasKeys`,
 `pluginTakes` (`plugins::Takes`) and `newerVersion` (`versions::newer`). `web/src/rules.ts` loads them before
@@ -2406,9 +2423,9 @@ recorder can do beyond recording (`Capability`: `service`, `drivers`, `plugins`,
 |---|---|
 | On connect | `state`, `config`, `talkgroups`, `units`, `heard`, `found`, `history`, `radios`, `survey`, `monitorEvent`, `host` (control access also `devices`, `keys`, `plugins`, `interfaces`), then `hello` |
 | Every client | `state`, `status`, `stats`, `host`, `concluded`, `callFiles`, `monitorEvent`, `unitAlias`, `heard`, `found`, `config`, `talkgroups`, `survey`, `surveySpectrum`, `log` (the recorder's own warnings and errors, with their clock time and level) |
-| Control access only | `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
+| Control access only | `radios`, `plugins`, `pluginRuntime`, `interfaces`, `store`, `installProgress`, `keys` (`ToClient::audience`) |
 | Topic subscribers | `spectrum` (`spectrum:<source>`, about 7/s, 512 bins), `log` (`log`: control channel lines and the rest of the recorder's log), `rfDetail` (`rf:<source>`, 1/s), `decodeDetail` (`decode:<shortName>`, 1/s: channels, each site's adjacent sites and watched detail, patches), per-core detail in `host` (`platform`), `unitEvent` (`unit`: what each radio does, the `unit` plugin topic's: control channel events, positions, aliases) |
-| The sender only | `configSaved`, `devices`, `radios`, `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
+| The sender only | `configSaved`, `radios` (`listRadios`'s), `dir`, `trConfig`, `store`, `subscribed`, `statsResult`, `radioResult`, `callsResult`, `sourceProfile`, `error`, `notice` |
 | Binary, to listeners | live audio frames |
 
 Nothing is computed for a topic nobody watches.
@@ -2530,6 +2547,8 @@ greeting. Secrets are 32 random bytes (`trp_` + hex), stored as SHA-256; `create
 | Whose a frequency is | `trunk-app/src/config.rs` (`owner_of`, `maybe_of`, `listed_hz`) |
 | Holding on to a config entry in the page (rows ticked, a destination, over a question) as other browsers edit the lists | by its card key, never its place: `web/src/cards.ts` (`placeOf`, `heldIn`, `takeOut`; `keepCards` carries the keys over) |
 | Which conventional system a channel belongs in (Discovered's Add, Move, Start's message) | `trunk-app/src/homes.rs`; in the page, `putChannels` in `web/src/controller.ts` and `web/src/ChannelsTo.tsx` |
+| Which of your systems and sites one heard, or listed elsewhere, is | `trunk-app/src/sites.rs` (`home_of`, `system_listed`), on the fields that name a network (`KindInfo::network`) |
+| Adding a trunked system or site found: where, whether it's left off, its notice | `addSite`, `applySurvey` (the scan's own), `cantRecord` and `sayAdded` in `web/src/controller.ts` |
 | Engine, sources, recorder pool | `trunk-core/src/trunk/engine.rs` |
 | Control channels per protocol | `trunk-core/src/trunk/control.rs` |
 | Messages, P25 parsing (`P25Parser`) · typed P25 OSPs | `trunk-core/src/trunk/message.rs` · `trunk-core/src/p25/osp.rs` |

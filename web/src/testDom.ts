@@ -12,6 +12,7 @@ g.window = page;
 const elements = Object.getOwnPropertyNames(page).filter((k) => /^HTML\w*Element$/.test(k));
 for (const k of [...elements, "document", "location", "history", "localStorage", "Node", "Element", "Event", "MutationObserver", "ResizeObserver", "IntersectionObserver", "getComputedStyle", "requestAnimationFrame", "cancelAnimationFrame"])
   Object.defineProperty(g, k, { value: (page as unknown as Record<string, unknown>)[k], configurable: true, writable: true });
+g.matchMedia = page.matchMedia.bind(page);
 // (happy-dom looks a field's datalist up by a selector React's ids aren't valid in; nothing here reads it.)
 Object.defineProperty((page as unknown as { HTMLInputElement: { prototype: object } }).HTMLInputElement.prototype, "list", { get: () => null, configurable: true });
 

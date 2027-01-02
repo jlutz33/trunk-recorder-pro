@@ -34,6 +34,7 @@ use super::store::{self, Catalog};
 use crate::store::Shelf;
 use super::{executable, plugins_dir, try_describe, DescribeError, Archive, Encoder, Note, PluginHost, Spec};
 use crate::config::{Config, CopyId, PluginSetup};
+use crate::newest::{Newest, Turn};
 use crate::runtime::{publish, Hub};
 
 /// How a plugin is doing, for the interface.
@@ -443,9 +444,9 @@ type StartEnv = (Vec<super::RunSystem>, Vec<trunk_recorder_plugin::SourceScope>,
 #[derive(Default)]
 struct Runtimes {
     of: BTreeMap<String, Runtime>,
-    /// Counts the hosts started: one replaced still finishes in the background, and what its
+    /// The hosts started: one replaced still finishes in the background, and what its
     /// plugins say of themselves meanwhile isn't how the new ones are ([`Plugins::notes`]).
-    host: u64,
+    hosts: Newest,
 }
 
 impl std::ops::Deref for Runtimes {
@@ -511,7 +512,7 @@ impl Plugins {
     pub fn open_hold(&self, cfg: &Config) {
         self.set_delays(cfg);
         self.archive.keep_in(&crate::paths::data_dir().join("plugin-waiting.json"));
-        self.hold.open(&crate::paths::data_dir().join("plugin-hold"));
+        self.hold.open(&crate::paths::plugin_hold());
         self.archive.keep_frames_in(&crate::paths::data_dir().join("plugin-frames.jsonl"), Path::new(&cfg.recording.capture_dir));
     }
 
@@ -767,10 +768,10 @@ impl Plugins {
 
     /// Each plugin's runtime as the host starts: each copy starting (or off), with nothing it said
     /// before. `fresh`: the plugin's counts start over too; else a restart within one recording.
-    /// The new host's number ([`Runtimes::host`]).
-    fn reset_runtime(&self, cfg: &Config, fresh: bool) -> u64 {
+    /// The new host's turn ([`Runtimes::hosts`]).
+    fn reset_runtime(&self, cfg: &Config, fresh: bool) -> Turn {
         let mut rt = self.runtime.lock().unwrap();
-        rt.host += 1;
+        let host = rt.hosts.begin();
         for (id, e) in &cfg.plugins {
             let r = rt.entry(id.clone()).or_default();
             let was = std::mem::take(&mut r.copies);
@@ -792,7 +793,7 @@ impl Plugins {
             r.copy_notices.clear();
             r.notices.clear();
         }
-        rt.host
+        host
     }
 
     /// `fresh`: a new recording (counts start over); else a restart within one.
@@ -900,9 +901,9 @@ impl Plugins {
     /// What plugins say, as log lines, runtime updates and results for the interface; a result
     /// is also the plugin's report on its call to the archive. One that comes after the call was
     /// given up on is logged, not counted again: it was counted then, as no result. `host`: the
-    /// number of the host whose plugins say it ([`Runtimes::host`]): once that's been replaced, only
+    /// turn of the host whose plugins say it ([`Runtimes::hosts`]): once that's been replaced, only
     /// their results and log lines are taken, not how they are. None: the recorder says it.
-    fn notes(&self, host: Option<u64>) -> Notes {
+    fn notes(&self, host: Option<Turn>) -> Notes {
         let (archive, card, log) = (self.archive.clone(), self.card_notes(host), super::notes_to_log());
         Arc::new(move |n: Note| {
             if let Note::Result { plugin, path, outcome, took_ms, .. } = &n
@@ -916,7 +917,7 @@ impl Plugins {
 
     /// The same, for the interface and the log alone: these are what the archive says of a
     /// plugin ([`Archive::set_notes`]), so they don't hold the archive themselves.
-    fn card_notes(&self, host: Option<u64>) -> Notes {
+    fn card_notes(&self, host: Option<Turn>) -> Notes {
         let (hub, runtime, monitor) = (self.hub.clone(), self.runtime.clone(), self.monitor.clone());
         let log = super::notes_to_log();
         Arc::new(move |n: Note| {
@@ -945,7 +946,7 @@ impl Plugins {
             }
             let mut said = None;
             let mut rt = runtime.lock().unwrap();
-            let replaced = host.is_some_and(|h| h != rt.host) && matches!(n, Note::State { .. } | Note::Notice { .. } | Note::Ended { .. } | Note::Metrics { .. });
+            let replaced = host.as_ref().is_some_and(|h| !h.is_newest()) && matches!(n, Note::State { .. } | Note::Notice { .. } | Note::Ended { .. } | Note::Metrics { .. });
             // (Not for a plugin removed since: it has no card.)
             if let Some(r) = rt.get_mut(&id).filter(|_| !replaced) {
                 let title = r.titles.get(&copy).cloned();
@@ -1106,7 +1107,7 @@ mod tests {
     /// A plugin that runs ("up", a script that only describes itself), on, its host started, in a
     /// folder of its own named for the test.
     #[cfg(unix)]
-    fn started(test: &str) -> (Plugins, Config, u64) {
+    fn started(test: &str) -> (Plugins, Config, Turn) {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("trunk-pro-manage-{test}"));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1173,8 +1174,9 @@ mod tests {
     #[cfg(unix)]
     fn stopped_copies_are_off_but_for_one_that_failed() {
         let (p, cfg, host) = started("stopped");
-        say_trouble(&p.card_notes(Some(host)));
-        p.card_notes(Some(host))(Note::State { plugin: "up#2".into(), state: State::Error, message: "no key".into() });
+        let notes = p.card_notes(Some(host));
+        say_trouble(&notes);
+        notes(Note::State { plugin: "up#2".into(), state: State::Error, message: "no key".into() });
         p.runtime.lock().unwrap().get_mut("up").unwrap().uptime_s = Some(5.0);
         p.stop(Duration::ZERO);
         {

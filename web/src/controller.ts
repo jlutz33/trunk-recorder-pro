@@ -5,11 +5,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { feedSeries } from "./series.ts";
 import { received, tell } from "./frame.ts";
+import { calleeFilter, calleeOf, type Callee } from "./callee.ts";
 import { listenWants, LivePlayer, parseUnitAliases, systemId } from "../../docs/api/client.js";
 import { blank, copyOf, copyOverride, copyOwn, copyPerSite } from "./protocol.ts";
 import { copiesOf, renameSystemRefs, systemCopies, systemPluginValues } from "./pluginSettings.ts";
 import { CARD, conventionalHeld, convKey, heldIn, placeOf, sysKey } from "./cards.ts";
-import { addCopy, channelHome, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, recordsBeside, sameChannel, signalSystem, smartnetFixedPlan, startProblem, systemLacks, type ChannelsTo } from "./rules.ts";
+import { addCopy, channelHome, configReplaced, dropGoneCopies, fccKey, freeSiteName, licenseSignals, homeOf, newPluginSetup, ownerOf, recordsBeside, sameChannel, signalSystem, smartnetPlan, startProblem, systemLacks, type ChannelsTo, type HeardSites } from "./rules.ts";
 import { countTotals, runCounted } from "./dash/counts.ts";
 import { EVENTS_KEPT, HEARD_KINDS } from "./events.gen.ts";
 import type {
@@ -97,7 +98,7 @@ import {
   fccPrimary,
   formatMhz,
   newConventional,
-  networkFields,
+  networkOf,
   newSiteName,
   desktopOnly,
   newSystem,
@@ -107,7 +108,9 @@ import {
   sameSignal,
   sameSite,
   shortNameFor,
+  siteAddress,
   siteNameOf,
+  sitesHeard,
   receiverOf,
   trpBase,
 } from "./config.ts";
@@ -177,7 +180,7 @@ export interface AppState {
   /** Only play this system's calls live (its id; null = any). */
   listenSystem: number | null;
   /** Only play this talkgroup live (null = any). */
-  listenTalkgroup: number | null;
+  listenTo: Callee | null;
   /** The call playing live; `system` is its system's short name. */
   nowPlaying: { system: string; talkgroup: number; callId: number } | null;
   /** The first-run survey, as the recorder last reported it. */
@@ -345,7 +348,7 @@ let state: AppState = {
   heard: {},
   listen: false,
   listenSystem: null,
-  listenTalkgroup: null,
+  listenTo: null,
   nowPlaying: null,
   survey: { stage: "idle" },
   found: [],
@@ -573,7 +576,7 @@ function take(m: FromRecorder): void {
     case "hello":
       set({ version: m.version, platform: m.platform, computer: m.computer ?? "", startedAt: m.startedAt ?? null, configPath: m.configPath, surveyBands: m.surveyBands, capabilities: m.capabilities, access: m.access, user: m.user ?? null });
       void refreshSession();
-      if (state.listen) transport.send(listenMessage(true, state.listenSystem, state.listenTalkgroup));
+      if (state.listen) transport.send(listenMessage(true, state.listenSystem, state.listenTo));
       // (A new connection: it watches nothing until told.)
       sendTopics(true);
       // Edits not answered before the connection dropped: sent again (shown meanwhile).
@@ -2338,23 +2341,21 @@ export interface SurveyApplied {
   card: string;
   /** The source's centre moved to cover it (false: other systems rely on where it is). */
   centered: boolean;
+  /** As `Added.but`. */
+  but: string | null;
 }
 
 /** Where a survey result goes: a new system, or system `system`'s site `site` (replaced) or a new site of it. */
 export type SurveyTarget = "new" | { system: number; site: number | "new" };
 
-/** What the running sites say of themselves, by site id (none of one hearing another site). */
-export const heardSites = (): [number, SiteIdentity][] => (state.status?.systems ?? []).flatMap((y) => y.sites).filter((x) => !x.mismatch).map((x) => [x.siteId, x.identity]);
+/** What the running sites say of themselves now, by site id (sitesHeard). */
+export const heardSites = (): HeardSites => sitesHeard(state.status?.systems ?? []);
 
 /** Where a site heard belongs in `c`: its system and site, if they're set up (rules.ts, homeOf). The one answer for the scan, its neighbours and the discovered list. */
 export const siteHome = (c: Config, type: SystemKind, id: SiteIdentity, controlChannelsHz: number[] = []) => homeOf(c, heardSites(), type, id, controlChannelsHz);
 
-/** What `sys` says of itself on the air (its first site that's heard), else what its site locks do: the network its own sites are on. */
-export function systemIdentity(sys: System): SiteIdentity {
-  const heard = state.status?.systems.find((y) => y.shortName === sys.shortName)?.sites.map((x) => x.identity) ?? [];
-  const fields = networkFields(sys.type);
-  return [...heard, ...sys.sites.map((x) => x.expect)].find((id) => fields.length > 0 && fields.every((f) => id[f] != null)) ?? {};
-}
+/** The network `sys`'s own sites are on, as heard now or as locked (networkOf). */
+export const systemIdentity = (sys: System): SiteIdentity => networkOf(sys, heardSites());
 
 /** Ask the directory what these sites `shortName` announces are called and where they are, and keep it. How many it knew. Throws when it can't be asked. */
 export async function lookUpSiteNames(shortName: string, sites: { identity: SiteIdentity; freqHz?: number }[]): Promise<number> {
@@ -2390,14 +2391,44 @@ export function newSiteOf(c: Config, sys: System, patch: Partial<Site>): Site {
 const siteLabel = (sys: System, site: Site) => (sys.sites.length > 1 ? `${siteNameOf(sys, site)}, a site of ${sys.shortName}` : sys.shortName);
 
 /**
+ * Why what was just put in `c`, system `sys` or (`site`, by place) that site of it, isn't to be recorded yet, or null:
+ * Start would refuse it, and every other system with it. It lacks what the air doesn't tell (Site::lacks), or the radios
+ * can't take it beside what's on (Config::records_beside). Asked of every system and site added, which is left off then.
+ */
+function cantRecord(c: Config, sys: System, site?: number): string | null {
+  const lacks = systemLacks(site === undefined ? sys : { ...sys, sites: [sys.sites[site]] });
+  const why = lacks ?? (recordsBeside(c, sys.shortName, site) ? null : "no radio reaches it beside what's on.");
+  return why && `${RECORD_OFF}: ${why}`;
+}
+const RECORD_OFF = "Its Record is off";
+
+/** Switch `sys` of `c` on, if it can be recorded beside what's on; why not, or null. */
+export function recordIt(c: Config, sys: System): string | null {
+  sys.enabled = true;
+  const off = cantRecord(c, sys);
+  if (off) sys.enabled = false;
+  return off;
+}
+
+/** An edit that adds something (`edit`, which says why it was left off, or null), and what its notice then ends with: that, else what Start refuses now that it didn't before. */
+function adding(edit: (c: Config) => string | null): string | null {
+  const before = state.config && startProblem(state.config);
+  let off: string | null = null;
+  updateConfig((c) => void (off = edit(c)));
+  const now = state.config && startProblem(state.config);
+  return off ?? (now !== before ? now : null);
+}
+
+/**
  * Put what the survey found into the config: a site (of a new system, a new
  * site of `target`'s system, or `target`'s site replaced) with its control
  * channels, site identity and voice channels; and source `i`'s ppm and gain,
  * and its centre — unless another site is covered only where that source is now.
+ * It's switched on, system and site, the radio being tuned to it, unless that would keep what's on from starting.
  */
 export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarget): SurveyApplied {
-  let applied: SurveyApplied = { system: "", card: "", centered: false };
-  updateConfig((c) => {
+  let applied: Omit<SurveyApplied, "but"> = { system: "", card: "", centered: false };
+  const but = adding((c) => {
     const expect: SiteIdentity = { ...sug.identity };
     const b = sug.type === "smartnet" ? sug.bandplan : null;
     const type = sug.type === "smartnet" ? "smartnet" : "p25";
@@ -2407,6 +2438,8 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
     // (Only a system of the kind found takes it: the survey offers no other, and one that changed since gets a new system.)
     let sys = target === "new" ? undefined : c.systems[target.system];
     if (sys?.type !== type) sys = undefined;
+    const wasOn = !!sys?.enabled;
+    const replaced = sys && target !== "new" && target.site !== "new" ? sys.sites[target.site]?.enabled : undefined;
     let site: Site;
     if (!sys || target === "new") {
       sys = newSystem(c, { shortName: shortNameFor(c, expect, type === "smartnet"), type, ...fields });
@@ -2423,7 +2456,6 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
       sys.sites.push(site);
       withLicenses(sys, site, false);
     }
-    sys.enabled = true;
     const src = c.sources[i];
     let centered = false;
     if (src && src.type !== "file") {
@@ -2446,14 +2478,31 @@ export function applySurvey(i: number, sug: SurveySuggestion, target: SurveyTarg
       }
     }
     applied = { system: siteLabel(sys, site), card: systemCard(c, c.systems.indexOf(sys)), centered };
+    // (A site that was on stays on, whatever it is on now: the notice says what Start does.)
+    if (wasOn && replaced) return null;
+    if (!wasOn) return recordIt(c, sys);
+    const off = cantRecord(c, sys, sys.sites.indexOf(site));
+    if (off) site.enabled = false;
+    return off;
   });
-  return applied;
+  return { ...applied, but };
 }
 
-/** Where what was added went: `name`, to say so ("dcfd-1-3, a site of dcfd"), and its place in the config. */
+/** A site added: what it is, and where it went: `name`, to say so ("dcfd-1-3, a site of dcfd"), and its place in the config. `sayAdded` says it. */
 export interface Added {
+  type: SystemKind;
+  controlChannelsHz: number[];
+  identity: SiteIdentity;
   name: string;
   at: { system: number; site: number } | null;
+  /** Why it isn't recorded, or what Start refuses now; null: it's recorded from the next Start. */
+  but: string | null;
+}
+
+/** The notice of a site added, wherever it was added from. */
+export function sayAdded(a: Added): void {
+  const address = siteAddress(a.identity, a.type);
+  setNotice(`Added ${a.controlChannelsHz.map((hz) => formatMhz(hz)).join(", ")} MHz${address === "?" ? "" : ` (${address})`} to ${a.name}. ${a.but ?? "It's recorded from the next Start."}`);
 }
 
 /**
@@ -2461,11 +2510,13 @@ export interface Added {
  * control channels found): to the site it is, if that is set up; else to its
  * system; else as a new system of its kind, with what `patch` says of it.
  * `from`: the system announcing it, and whether it's of that system (an
- * address may not say whose it is: TETRA's).
+ * address may not say whose it is: TETRA's). A new system or site is left off
+ * where being on would keep the rest from starting (cantRecord); a switch
+ * that is off already is the user's, and stays so.
  */
 export function addSite(controlChannels: number[], expect: SiteIdentity, type: SystemKind, from?: { shortName: string; same: boolean } | null, patch: SystemInput = {}): Added {
-  let added: Added = { name: "", at: null };
-  updateConfig((c) => {
+  let [name, at]: [string, Added["at"]] = ["", null];
+  const but = adding((c) => {
     const by = c.systems.findIndex((x) => x.shortName === from?.shortName);
     const home = siteHome(c, type, expect, controlChannels);
     const k = from?.same ? by : (home?.system ?? -1);
@@ -2477,31 +2528,32 @@ export function addSite(controlChannels: number[], expect: SiteIdentity, type: S
     if (k >= 0) {
       const sys = c.systems[k];
       let j = home?.system === k ? home.site : null;
+      let off: string | null = null;
       if (j === null) {
         // (Its system's band plan, not the one a new system would start with.)
         const { shortName: _, bandplan: __, ...its } = patch;
         const site = newSiteOf(c, sys, { ...(its as Partial<Site>), name: newSiteName(c, sys, expect), controlChannelsHz: controlChannels, expect });
         if (named?.name) nameSite(site, freeSiteName(c, sys, named.name), named.origin);
         j = sys.sites.push(site) - 1;
+        off = cantRecord(c, sys, j);
+        if (off) site.enabled = false;
       } else {
         const has = sys.sites[j].controlChannelsHz;
         has.push(...controlChannels.filter((x) => !has.some((y) => sameSignal(x, y))));
+        if (!sys.sites[j].enabled) off = `${RECORD_OFF}.`;
       }
       withLicenses(sys, sys.sites[j], false);
-      // (Added to be recorded, as a scan's is.)
-      if (!systemLacks(sys)) sys.enabled = sys.sites[j].enabled = true;
-      added = { name: siteLabel(sys, sys.sites[j]), at: { system: k, site: j } };
-      return;
+      [name, at] = [siteLabel(sys, sys.sites[j]), { system: k, site: j }];
+      return off ?? (sys.enabled ? null : `${sys.shortName}'s Record is off.`);
     }
     const sys = newSystem(c, { shortName: shortNameFor(c, expect, type === "smartnet"), type, controlChannelsHz: controlChannels, expect, ...patch });
-    // (Start refuses what lacks something, and every system with it: off until it's filled in.)
-    if (systemLacks(sys)) sys.enabled = false;
     if (named?.name) nameSite(sys.sites[0], freeSiteName(c, sys, named.name), named.origin);
     withLicenses(sys, sys.sites[0], true);
     c.systems.push(sys);
-    added = { name: sys.shortName, at: { system: c.systems.length - 1, site: 0 } };
+    [name, at] = [sys.shortName, { system: c.systems.length - 1, site: 0 }];
+    return recordIt(c, sys);
   });
-  return added;
+  return { type, controlChannelsHz: controlChannels, identity: expect, name, at, but };
 }
 
 const named = (kind: string, of: string, n: number | null | undefined) => ({ shortName: n == null ? kind : `${kind}-${of}${n}` });
@@ -2509,10 +2561,10 @@ const named = (kind: string, of: string, n: number | null | undefined) => ({ sho
 /** What a control channel of each kind says of its system beyond its address. */
 const SAYS: Partial<Record<SurveyKind, (f: SignalReading) => SystemInput>> = {
   dmrControl: (f) => ({ ...named("dmr", "cc", f.dmr?.colorCode), ...(f.dmr?.colorCode != null ? { colorCode: f.dmr.colorCode } : {}) }),
-  tetra: (f) => ({ ...named("tetra", "", f.identity.site), expect: {} }),
+  tetra: (f) => ({ ...named("tetra", "", f.identity.site) }),
   nxdnControl: (f) => ({ ...named("nxdn", "ran", f.nxdn?.ran), ...(f.nxdn?.rate === "nxdn96" ? { nxdnRate: "nxdn96" } : {}), ...(f.nxdn?.ran != null ? { ran: f.nxdn.ran } : {}) }),
   // (Rebanded, as most 800 MHz ones are now: which it is isn't on the air. Off 800 and 900 MHz each has its own plan.)
-  smartnet: (f) => ({ ...(f.identity.sysId == null ? { shortName: "smartnet" } : {}), bandplan: smartnetFixedPlan([f.freqHz], true, false) ?? "400_custom" }),
+  smartnet: (f) => ({ ...(f.identity.sysId == null ? { shortName: "smartnet" } : {}), bandplan: smartnetPlan([f.freqHz], true, false) }),
   edacs: () => ({ shortName: "edacs" }),
 };
 
@@ -2580,19 +2632,16 @@ function putChannels(c: Config, rows: Channel[], to: ChannelsTo, like?: Conventi
   const { id: _i, shortName: _s, name: _n, channels: _c, channelFile: _f, channelFileStatus: _t, radioReference: _r, fcc: _l, ...its } = like ?? ({} as Conventional);
   const conv = newConventional(c, { ...structuredClone(its), channels: rows });
   delete (conv as unknown as Record<string, unknown>)[CARD];
-  const k = c.conventional.push(conv) - 1;
-  conv.enabled &&= recordsBeside(c, k);
+  c.conventional.push(conv);
+  conv.enabled &&= recordsBeside(c, conv.shortName);
   return conv;
 }
 
 /** Channels put in a system (`edit`: which one; undefined: there were none to put), and a line saying so: `what`, where, and what now keeps them from being recorded. Its card key. */
 function channelsPut(what: () => string, edit: (c: Config) => Conventional | undefined): string | undefined {
-  const before = state.config && startProblem(state.config);
   let conv: Conventional | undefined;
-  updateConfig((c) => void (conv = edit(c)));
+  const but = adding((c) => ((conv = edit(c)) && !conv.enabled ? `${RECORD_OFF}.` : null));
   if (!conv) return undefined;
-  const now = startProblem(state.config!);
-  const but = !conv.enabled ? "Its Record is off." : now !== before ? now : null;
   setNotice([`${what()} to ${conv.shortName}.`, but].filter(Boolean).join(" "));
   return convKey(conv, state.config!.conventional.indexOf(conv), state.config!.conventional);
 }
@@ -2691,22 +2740,25 @@ export function systemNameOf(s: AppState, system: number): string {
   return s.status?.systemNames?.[system] ?? "";
 }
 
-/** The `listen` filters the page's one system (its id; null = any) and talkgroup (null = any) make. */
-const listenFilters = (system: number | null, talkgroup: number | null): ListenFilter[] => (system === null && talkgroup === null ? [] : [{ system, talkgroup }]);
+/** The `listen` filters the page's one system (its id; null = any) and talkgroup or radio called (null = any) make. */
+const listenFilters = (system: number | null, to: Callee | null): ListenFilter[] => (system === null && to === null ? [] : [{ system, ...(to ? calleeFilter(to) : { talkgroup: null }) }]);
 
-function listenMessage(on: boolean, system: number | null, talkgroup: number | null): ToRecorder {
-  return on ? { type: "listen", on, filters: listenFilters(system, talkgroup) } : { type: "listen", on };
+function listenMessage(on: boolean, system: number | null, to: Callee | null): ToRecorder {
+  return on ? { type: "listen", on, filters: listenFilters(system, to) } : { type: "listen", on };
 }
 
-/** Live audio on/off; optionally only one system's (its id; null = any) and/or one talkgroup's. */
-export function setListen(on: boolean, system: number | null = state.listenSystem, talkgroup: number | null = state.listenTalkgroup): void {
-  set({ listen: on, listenSystem: system, listenTalkgroup: talkgroup });
-  transport.send(listenMessage(on, system, talkgroup));
+/** Live audio on/off; optionally only one system's (its id; null = any) and/or one talkgroup's, or the private calls to one radio. */
+export function setListen(on: boolean, system: number | null = state.listenSystem, to: Callee | null = state.listenTo): void {
+  set({ listen: on, listenSystem: system, listenTo: to });
+  transport.send(listenMessage(on, system, to));
   if (on) void player.resume().catch(() => {});
   else player.stop();
 }
 
 function onAudio(a: AudioChunk): void {
   // (What's still on its way after the filters changed: the recorder sends only what they want.)
-  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTalkgroup), systemId(state.status, a.system), a.talkgroup)) player.play(a);
+  // (A frame says the number alone: whether it's a radio's, its call does, once a status has told of it.)
+  const call = state.calls.find((c) => c.id === a.callId);
+  const unitToUnit = call ? calleeOf(call).unitToUnit : state.listenTo?.unitToUnit;
+  if (state.listen && listenWants(listenFilters(state.listenSystem, state.listenTo), systemId(state.status, a.system), a.talkgroup, unitToUnit)) player.play(a);
 }

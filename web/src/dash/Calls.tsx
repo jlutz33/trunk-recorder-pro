@@ -10,6 +10,7 @@ import { setListen, setView, systemNamed, systemWithId, useSelect, useTopic, typ
 import type { CallView, TalkgroupName, UnitName } from "../protocol.ts";
 import { fateLabel, unitNameOf } from "../rules.ts";
 import { SitePick } from "../SitePick.tsx";
+import { calleeKey, calleeOf, calleeText, type Callee } from "../callee.ts";
 import { ToneName } from "../ToneName.tsx";
 import { unitIdText } from "../units.ts";
 import { runningName, type DashSystem } from "./data.ts";
@@ -67,7 +68,31 @@ const NONE: UnitName[] = [];
 /** A radio's ID as shown on system `system`: an MDC1200 one in hex (units.ts unitIdText). */
 export const unitIdOf = (s: Pick<AppState, "mdcUnits">, system: string, id: number) => unitIdText(s.mdcUnits[system], id);
 
-/** Under a call's talkgroup: what's patched with it. */
+/**
+ * Who a call is to, by name, as text: a talkgroup's as the call has it (`tag`), a radio's as anywhere one is named
+ * (unless its channel's row names the call); else by number.
+ */
+export function calleeName(s: Parameters<typeof aliasOf>[0] & Parameters<typeof unitIdOf>[0], system: string, to: Callee, tag?: string): string {
+  return tag || (to.unitToUnit && aliasOf(s, system, to.talkgroup)) || calleeText(to, unitIdOf(s, system, to.talkgroup));
+}
+
+/** Who a call is to, wherever calls are listed: its talkgroup, which opens its page, or for a private call the radio called, which opens its. */
+export function CallTo({ s, system, to, tag }: { s: Parameters<typeof calleeName>[0]; system: string; to: Callee; tag?: string }) {
+  if (to.unitToUnit)
+    return (
+      <button className="linkish" onClick={() => setView("radio", system, "unit", to.talkgroup)} title="A private call, to this radio: its page">
+        <span className="muted small">to radio </span>
+        <Unit id={unitIdOf(s, system, to.talkgroup)} alias={aliasOf(s, system, to.talkgroup)} both />
+      </button>
+    );
+  return (
+    <button className="linkish" onClick={() => setView("radio", system, "tg", to.talkgroup)} title="This talkgroup's page">
+      <span className="tg">{to.talkgroup}</span>
+      {tag && <span className="tag">{tag}</span>}
+    </button>
+  );
+}
+
 /** A conventional call whose row files the air's talkgroup under another number: the air's. */
 export function AirTg({ tg, ota }: { tg: number; ota?: number | null }) {
   if (ota == null || ota === tg) return null;
@@ -79,6 +104,7 @@ export function AirTg({ tg, ota }: { tg: number; ota?: number | null }) {
   );
 }
 
+/** Under a call's talkgroup: what's patched with it. */
 export function PatchedWith({ tgs }: { tgs: TalkgroupName[] }) {
   if (!tgs.length) return null;
   const text = tgs.map(tgText).join(", ");
@@ -105,16 +131,19 @@ export function systemChoices(s: AppState): string[] {
 /** The talkgroups `system` has on the air now, on a card about it: one line, there while nothing's on too,
  *  so calls coming and going don't move what's under it. */
 export function OnAirChips({ s, system }: { s: AppState; system: string }) {
-  const calls = [...new Map(s.calls.filter((c) => c.systemName === system).map((c) => [c.talkgroup, c])).values()];
+  const calls = [...new Map(s.calls.filter((c) => c.systemName === system).map((c) => [calleeKey(calleeOf(c)), c])).values()];
   return (
     <div className="row tg-chips on-air" aria-label="Talkgroups on the air">
       {calls.length === 0 && <span className="muted small">Nothing on the air</span>}
       {/* (No card is wide enough for more.) */}
-      {calls.slice(0, 12).map((c) => (
-        <button key={c.talkgroup} className="chip" onClick={() => setView("radio", system, "tg", c.talkgroup)} title={`TG ${c.talkgroup}`}>
-          <span className={`dot dot-${c.state}`} /> {c.alphaTag || c.talkgroup}
-        </button>
-      ))}
+      {calls.slice(0, 12).map((c) => {
+        const to = calleeOf(c);
+        return (
+          <button key={calleeKey(to)} className="chip" onClick={() => setView("radio", system, to.unitToUnit ? "unit" : "tg", c.talkgroup)} title={calleeText(to, unitIdOf(s, system, c.talkgroup))}>
+            <span className={`dot dot-${c.state}`} /> {to.unitToUnit ? calleeName(s, system, to, c.alphaTag) : c.alphaTag || c.talkgroup}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -166,6 +195,7 @@ export function ActiveCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; s
   // (Live audio is one system's at a time: this one's, or another's.)
   const mine = s.listen && id !== null && s.listenSystem === id;
   const playingCall = mine && s.nowPlaying ? s.calls.find((c) => c.id === s.nowPlaying?.callId) : undefined;
+  const playing = mine && s.nowPlaying ? (playingCall ? calleeOf(playingCall) : { talkgroup: s.nowPlaying.talkgroup, unitToUnit: false }) : null;
   const talkerId = playingCall?.sources.at(-1);
   const talker = playingCall && talkerId !== undefined ? { id: unitIdOf(s, system, talkerId), alias: aliasOf(s, system, talkerId) } : null;
   return (
@@ -185,16 +215,16 @@ export function ActiveCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; s
             <input type="checkbox" checked={mine} disabled={id === null} onChange={(e) => setListen(e.target.checked, e.target.checked ? id : null, null)} />
             <span>Listen live</span>
           </label>
-          {mine && s.listenTalkgroup !== null && (
+          {mine && s.listenTo && (
             <button className="btn ghost" onClick={() => setListen(true, id, null)}>
-              TG {s.listenTalkgroup} only ✕
+              {calleeText(s.listenTo, unitIdOf(s, system, s.listenTo.talkgroup))} only ✕
             </button>
           )}
         </div>
       </header>
       {mine && (
         <div className="now-playing">
-          {s.nowPlaying ? <>▶ TG {s.nowPlaying.talkgroup}</> : "Waiting for a call…"}
+          {playing ? <>▶ {calleeText(playing, unitIdOf(s, system, playing.talkgroup))}</> : "Waiting for a call…"}
           {talker && (
             <>
               {" · "}
@@ -222,10 +252,7 @@ export function ActiveCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; s
               return (
                 <tr key={c.id} className={`st-${c.state}${c.emergency ? " emergency" : ""}`}>
                   <td>
-                    <button className="linkish" onClick={() => setView("radio", system, "tg", c.talkgroup)} title="This talkgroup's page">
-                      <span className="tg">{c.talkgroup}</span>
-                      {c.alphaTag && <span className="tag">{c.alphaTag}</span>}
-                    </button>
+                    <CallTo s={s} system={system} to={calleeOf(c)} tag={c.alphaTag} />
                     <AirTg tg={c.talkgroup} ota={c.talkgroupOta} />
                     {c.emergency && <span className="badge bad">EMERG</span>}
                     {c.site && c.site !== system && <span className="muted small"> · {c.site}</span>}
@@ -258,7 +285,7 @@ export function ActiveCalls({ s, sys, sites }: { s: AppState; sys: DashSystem; s
                   <td>
                     {c.state === "recording" && (
                       // (Heard on several sites: one copy plays, from whichever site has it.)
-                      <button className="btn ghost small" disabled={id === null} onClick={() => setListen(true, id, c.talkgroup)} title="This talkgroup only">
+                      <button className="btn ghost small" disabled={id === null} onClick={() => setListen(true, id, calleeOf(c))} title={calleeOf(c).unitToUnit ? "Private calls to this radio only" : "This talkgroup only"}>
                         Listen
                       </button>
                     )}

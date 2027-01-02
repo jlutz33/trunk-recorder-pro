@@ -17,14 +17,14 @@
 
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Fig, Figs, Info } from "./charts.tsx";
-import { fccPrimary, kindLabel, mhzCell, newSiteName, normalizeSite, normalizeSystem, sameSystem, SITE_FIELDS, SYSTEM_KINDS, trpBase, uniqueShortName, watchedChannels, type SystemInput } from "./config.ts";
-import { findOnAir, heardSites, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
+import { fccPrimary, kindLabel, mhzCell, newSiteName, normalizeSite, normalizeSystem, sameSignal, SITE_FIELDS, siteNameOf, SYSTEM_KINDS, trpBase, uniqueShortName, watchedChannels, type SystemInput } from "./config.ts";
+import { findOnAir, heardSites, newSiteOf, setTalkgroups, snapshot, updateConfig, useSelect } from "./controller.ts";
 import { bundleSiteName, lookForBundle } from "./lookFor.ts";
 import { cleanShortName } from "./fieldText.ts";
 import { directoryOrigin, fromNow, nameSite } from "./origins.ts";
 import { systemPage } from "./rrLinks.ts";
 import { askTrp, findPlaces, type Place } from "./trpApi.ts";
-import { cleanSiteName, freeSiteName, hzOf, sitesListed, smartnetFixedPlan } from "./rules.ts";
+import { cleanSiteName, freeSiteName, hzOf, sitesListed, smartnetPlan, systemLacks, systemListed, type ListedSite } from "./rules.ts";
 import { webUrl } from "./StoreParts.tsx";
 import { Modal } from "./Identify.tsx";
 import type { Config, OriginFrom, RadioReferenceSystem, Site, System, Talkgroup } from "./protocol.ts";
@@ -68,7 +68,7 @@ export function parseBundle(x: unknown): Bundle | null {
   const type = typeof said === "string" && Object.hasOwn(SYSTEM_KINDS, said) ? said : undefined;
   const got: Bundle = { ...(b as Bundle), system: rest, talkgroupsCsv: typeof b.talkgroupsCsv === "string" ? b.talkgroupsCsv : "" };
   if (toFind(got)) return { ...got, likely: typeof said === "string" ? said : "" };
-  return type ? { ...got, system: { ...rest, type, sites: rest.sites.map((x) => placed(x, type)) } } : got;
+  return type ? { ...got, system: { ...rest, type, sites: rest.sites.map((x) => planned(placed(x, type), type)) } } : got;
 }
 
 /**
@@ -153,6 +153,11 @@ function placed(x: Partial<Site>, type: System["type"], lcns: Record<string, num
   return watched ? { ...x, ...watched, voiceChannelsHz: [] } : x;
 }
 
+/** A site of a system of kind `type` with a band plan, where that kind has one and its source doesn't give it: its band's, as what `said` of it has it, or one of its own to fill in (smartnetPlan: as Discovered's Set up). */
+function planned(x: Partial<Site>, type: System["type"], said?: { rebanded: boolean; splinter: boolean }): Partial<Site> {
+  return type === "smartnet" && !x.bandplan ? { ...x, bandplan: smartnetPlan(x.controlChannelsHz ?? [], !!said?.rebanded, !!said?.splinter) } : x;
+}
+
 /**
  * A bundle's system as `type`, for one whose kind its source said apart from its sites (RadioReference), or not at all
  * (a sites file): its sites keep their site lock only as P25 (its other kinds' numbers aren't what their air says), their
@@ -162,8 +167,7 @@ export function asType(b: Bundle, type: NonNullable<SystemInput["type"]>): Bundl
   if (b.system.type || toFind(b)) return b;
   const site = (x: Partial<Site>, k: number): Partial<Site> => {
     if (type === "p25") return x;
-    const plan = type === "smartnet" ? smartnetFixedPlan(x.controlChannelsHz ?? [], !!b.bands?.[k]?.rebanded, !!b.bands?.[k]?.splinter) : undefined;
-    return { ...placed(x, type, b.byPosition?.[k]), expect: {}, ...(plan ? { bandplan: plan } : {}) };
+    return planned({ ...placed(x, type, b.byPosition?.[k]), expect: {} }, type, b.bands?.[k]);
   };
   return { ...b, system: { ...b.system, type, sites: b.system.sites.map(site) } };
 }
@@ -218,18 +222,15 @@ export function importUrl(hash: string): string | null {
 
 /**
  * The system in `c` that is the bundle's (to update, not add again): by its
- * directory record, else by identity (sameSystem: the same WACN and System
- * ID) or a control channel in common, of the same type; else, known only by
- * its licenses, one with its call sign. -1: none.
+ * directory record, or its RadioReference one; else the one its sites are of,
+ * as the recorder tells (systemListed), by what yours say on the air too;
+ * else, known only by its licenses, one with its call sign. -1: none.
  */
 export function findExisting(c: Config, b: Bundle): number {
   const rr = b.source.radioReference;
   const byLink = c.systems.findIndex((s) => (rr ? s.radioReference?.sid === rr : s.directory?.id === b.source.id));
   if (byLink >= 0) return byLink;
-  const ids = b.system.sites.map((s) => s.expect ?? {});
-  const ccs = new Set(b.system.sites.flatMap((s) => s.controlChannelsHz ?? []));
-  const same = c.systems.findIndex((s) => s.type === b.system.type && s.sites.some((x) => ids.some((id) => sameSystem(x.expect, id)) || x.controlChannelsHz.some((f) => ccs.has(f))));
-  if (same >= 0 || !toFind(b)) return same;
+  if (!toFind(b)) return (b.system.type && systemListed(c, heardSites(), b.system.type, listedSites(b, b.system.type))) ?? -1;
   const calls = new Set(Object.values(b.system.fcc ?? {}).map((l) => l.callSign));
   return c.systems.findIndex((s) => Object.values(s.fcc ?? {}).some((l) => calls.has(l.callSign)));
 }
@@ -267,39 +268,53 @@ export const bundleSystem = (s: Bundle["system"]): Bundle["system"] => ({ ...onl
  */
 function newSiteFrom(b: Bundle, k: number, c: Config, sys: System): Site {
   const { name, nameOrigin: _, ...theirs } = bundleSite(b.system.sites[k]);
-  const site = normalizeSite(theirs, sys);
+  let site = normalizeSite(theirs, sys);
+  // (A band plan still to fill in: its system's, where it has one.)
+  if (sys.sites.length && lacking(sys, site)) {
+    const { bandplan: _, ...its } = theirs;
+    site = newSiteOf(c, sys, its);
+    delete site.name;
+  }
   const want = freeSiteName(c, sys, name ?? "");
   if (want) nameSite(site, want, fromNow(bundleOrigin(b)));
   else if (sys.sites.length) nameSite(site, newSiteName(c, sys, theirs.expect), undefined);
   return site;
 }
 
-/** Add the bundle's system (these sites of it) as `shortName`, with its talkgroups. */
+/** Whether site `x` of `sys` lacks what Start refuses it, and every other system, without (Site::lacks): it's added off. */
+const lacking = (sys: System, x: Site): boolean => systemLacks({ ...sys, sites: [{ ...x, enabled: true }] }) !== null;
+
+/** What was left off as it was added (`lacking`), in words: all of `sys`, or those of its sites from the `from`th. "": nothing. */
+function leftOff(sys: System | undefined, from = 0): string {
+  const off = sys?.enabled ? sys.sites.slice(from).filter((x) => !x.enabled && lacking(sys, x)) : [];
+  if (off.length) return ` Record is off for ${off.map((x) => siteNameOf(sys!, x)).join(", ")}: ${systemLacks({ ...sys!, sites: [{ ...off[0], enabled: true }] })}`;
+  const lacks = from === 0 && sys && !sys.enabled ? systemLacks(sys) : null;
+  return lacks ? ` Its Record is off: ${lacks}` : "";
+}
+
+/** Add the bundle's system (these sites of it) as `shortName`, with its talkgroups: off where it lacks something (`lacking`). */
 export function addSystem(b: Bundle, shortName: string, sites: number[], talkgroups: Record<string, Talkgroup[]>): void {
   updateConfig((x) => {
     const sys = normalizeSystem({ ...bundleSystem(b.system), shortName, enabled: true, sites: [] });
     for (const k of b.system.sites.keys()) if (sites.includes(k)) sys.sites.push(newSiteFrom(b, k, x, sys));
+    if (systemLacks(sys)) sys.enabled = false;
     x.systems.push(sys);
   });
   const theirs = bundleTalkgroups(b);
   if (theirs.length) setTalkgroups(shortName, mergeTalkgroups(talkgroups[shortName] ?? [], theirs).talkgroups, bundleOrigin(b));
 }
 
-/**
- * Which of system `sys`'s sites, by place, each of the bundle's is (null: one it doesn't have), as the recorder tells
- * (sitesListed), by what its sites say on the air too. A guessed control channel is one of a site's frequencies like the others.
- */
-export function sitesHad(sys: System, b: Bundle): (number | null)[] {
-  return sitesListed(
-    sys,
-    heardSites(),
-    b.system.sites.map((x, k) => {
-      const [marked, guessed] = b.controlGuessed?.[k] ? [[], x.controlChannelsHz ?? []] : [x.controlChannelsHz ?? [], []];
-      const others = [...guessed, ...(x.voiceChannelsHz ?? []), ...watchedChannels({ type: sys.type }, x as Site)];
-      return { directoryId: x.directoryId ?? "", expect: x.expect ?? {}, controlChannelsHz: marked, unmarkedHz: others };
-    }),
-  );
+/** The bundle's sites, of a system of kind `type`, as the recorder's rules take a list of them. A guessed control channel is one of a site's frequencies like the others. */
+function listedSites(b: Bundle, type: System["type"]): ListedSite[] {
+  return b.system.sites.map((x, k) => {
+    const [marked, guessed] = b.controlGuessed?.[k] ? [[], x.controlChannelsHz ?? []] : [x.controlChannelsHz ?? [], []];
+    const others = [...guessed, ...(x.voiceChannelsHz ?? []), ...watchedChannels({ type }, x as Site)];
+    return { directoryId: x.directoryId ?? "", expect: x.expect ?? {}, controlChannelsHz: marked, unmarkedHz: others };
+  });
 }
+
+/** Which of system `sys`'s sites, by place, each of the bundle's is (null: one it doesn't have), as the recorder tells (sitesListed), by what its sites say on the air too. */
+export const sitesHad = (sys: System, b: Bundle): (number | null)[] => sitesListed(sys, heardSites(), listedSites(b, sys.type));
 
 /**
  * The sites ticked first of a RadioReference system's. It lists every site there is, a whole
@@ -325,11 +340,12 @@ export function openRadioReference(rr: RadioReferenceSystem): void {
  */
 function addChannels(have: Site, n: Partial<Site>, type: System["type"], guessed: boolean): void {
   const theirs = n.controlChannelsHz ?? [];
-  if (!guessed) have.controlChannelsHz = [...new Set([...have.controlChannelsHz, ...theirs])];
+  // (Yours may be typed a little off theirs: one channel, as the site was told by.)
+  const lacks = (has: number[], fs: number[]) => [...new Set(fs)].filter((f) => !has.some((h) => sameSignal(h, f)));
+  if (!guessed) have.controlChannelsHz = [...have.controlChannelsHz, ...lacks(have.controlChannelsHz, theirs)];
   const watched = (x: Partial<Site>) => watchedChannels({ type }, x as Site);
-  const had = new Set([...have.controlChannelsHz, ...watched(have)]);
-  const others = [...(guessed ? theirs : []), ...(n.voiceChannelsHz ?? []), ...watched(n)].filter((f) => !had.has(f));
-  have.voiceChannelsHz = [...new Set([...have.voiceChannelsHz, ...others])];
+  const others = [...(guessed ? theirs : []), ...(n.voiceChannelsHz ?? []), ...watched(n)];
+  have.voiceChannelsHz = [...have.voiceChannelsHz, ...lacks([...have.controlChannelsHz, ...watched(have), ...have.voiceChannelsHz], others)];
 }
 
 /** Give DMR or NXDN site `have` the channel numbers and colour code of `n` it lacks: not one for a frequency it numbers itself. (EDACS and LTR sites listen to all their table has.) */
@@ -370,7 +386,9 @@ export function updateSystem(b: Bundle, i: number, sites: number[], talkgroups: 
         addNumbers(have, n, s.type);
         have.expect = { ...(n.expect ?? {}), ...have.expect };
       } else {
-        s.sites.push(newSiteFrom(b, k, x, s));
+        const site = newSiteFrom(b, k, x, s);
+        if (lacking(s, site)) site.enabled = false;
+        s.sites.push(site);
       }
     }
     for (const [k, v] of Object.entries(b.system.fcc ?? {})) {
@@ -484,13 +502,13 @@ export function ImportDialog(props: { bundle: Bundle; sites?: number[]; onClose:
     if (mode === "update" && existing) {
       const added = updateSystem(b, same, sites, s.talkgroups);
       setDone(
-        added === null
+        (added === null
           ? `Updated ${existing.shortName}: the sites it lacked. Its card's Update now takes RadioReference's talkgroups.`
-          : `Updated ${existing.shortName}: its ${fromFile ? "" : rr ? "RadioReference link, the " : "directory link, the "}sites and licenses it lacked, and ${added} talkgroup${added === 1 ? "" : "s"} it didn't have.`,
+          : `Updated ${existing.shortName}: its ${fromFile ? "" : rr ? "RadioReference link, the " : "directory link, the "}sites and licenses it lacked, and ${added} talkgroup${added === 1 ? "" : "s"} it didn't have.`) + leftOff(snapshot().config?.systems[same], existing.sites.length),
       );
     } else {
       addSystem(b, name, sites, s.talkgroups);
-      setDone(`Added ${name}${tgCount ? `, with ${tgCount} talkgroup${tgCount === 1 ? "" : "s"}` : ""}. Setup → Systems has it; the to-do list says if no radio covers its frequencies yet.`);
+      setDone(`Added ${name}${tgCount ? `, with ${tgCount} talkgroup${tgCount === 1 ? "" : "s"}` : ""}. Setup → Systems has it; the to-do list says if no radio covers its frequencies yet.${leftOff(snapshot().config?.systems.find((x) => x.shortName === name))}`);
     }
   };
   // Where it came from, linked only as a web address: a bundle's URL is its own to say.

@@ -45,7 +45,7 @@ pub fn matches(c: &StoredCall, q: &CallsQuery, names: &[String]) -> bool {
     let r = &c.record;
     let after = q.cursor.as_deref().and_then(Cursor::decode);
     (names.is_empty() || names.iter().any(|n| *n == r.short_name))
-        && q.talkgroup.is_none_or(|tg| r.talkgroup == tg)
+        && q.talkgroup.is_none_or(|tg| r.callee() == trunk_recorder_plugin::Callee::Group(tg))
         && q.unit.is_none_or(|u| r.src_list.iter().any(|s| s.src == u))
         && q.from.is_none_or(|t| r.start_time_ms >= t)
         && q.to.is_none_or(|t| r.start_time_ms < t)
@@ -122,6 +122,10 @@ mod tests {
         assert_eq!(got, ["a/1", "a/4", "a/3", "a/2", "a/5"]);
         let tg = page_of(&calls, &CallsQuery { talkgroup: Some(2), ..Default::default() }, &[]);
         assert_eq!((tg.entries.len(), tg.next), (1, None));
+        // (A private call to radio 2 is not talkgroup 2's.)
+        let mut private = call("a/6", 500, 2);
+        private.record.unit_to_unit = true;
+        assert!(page_of(&[private], &CallsQuery { talkgroup: Some(2), ..Default::default() }, &[]).entries.is_empty());
         assert!(page_of(&calls, &CallsQuery::default(), &["b".into()]).entries.is_empty(), "another system's");
         assert_eq!(Cursor::decode("12:a/b:c"), Some(Cursor { start_ms: 12, path: "a/b:c".into() }));
     }

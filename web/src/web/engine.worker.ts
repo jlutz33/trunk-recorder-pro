@@ -105,7 +105,7 @@ async function radios(): Promise<FromRecorder> {
 }
 
 /** Hand the session's outputs to the page / storage. */
-function deliver(outs: { t: string; json?: string; systemId?: number; shortName?: string; tg?: number; frame?: Uint8Array; rel?: string; wav?: Uint8Array; entry?: string; freqHz?: number; callSign?: string; siteNames?: string }[]): void {
+function deliver(outs: { t: string; json?: string; systemId?: number; shortName?: string; tg?: number; unitToUnit?: boolean; frame?: Uint8Array; rel?: string; wav?: Uint8Array; entry?: string; freqHz?: number; callSign?: string; siteNames?: string }[]): void {
   for (const o of outs) {
     if (o.t === "text") post(JSON.parse(o.json!) as FromRecorder);
     else if (o.t === "callSign") {
@@ -119,7 +119,7 @@ function deliver(outs: { t: string; json?: string; systemId?: number; shortName?
     }
     else if (o.t === "share") void share(o.shortName!, o.json!, o.siteNames!);
     else if (o.t === "audio") {
-      if (listen.on && listenWants(listen.filters, o.systemId!, o.tg!)) {
+      if (listen.on && listenWants(listen.filters, o.systemId!, o.tg!, o.unitToUnit)) {
         const buf = o.frame!.slice().buffer;
         postMessage({ audio: buf, tg: o.tg! } satisfies FromWorker, { transfer: [buf] });
       }

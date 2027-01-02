@@ -109,6 +109,33 @@ test("the system the config already has: by its directory record, its identity, 
   assert.equal(findExisting({ ...c, systems: [normalizeSystem({ shortName: "x", type: "smartnet", controlChannelsHz: [855_462_500] })] }, bundle()), -1, "another type isn't it");
 });
 
+// (The recorder's rule, sites::home_of, as for a site heard on the air: siteHome.)
+test("the system the config already has, as a site heard on the air finds it: any kind's network, what's heard, a control channel typed a little off", async () => {
+  await sent300();
+  const b = (type: string, expect: object, ccs: number[]) => parseBundle({ ...bundle(), system: { shortName: "x", type, sites: [{ controlChannelsHz: ccs, expect }] } })!;
+  const mine = (type: string, expect: object, hz = 860_000_000, shortName = "mine") => normalizeSystem({ shortName, type, controlChannelsHz: [hz], expect } as never);
+  const is = (b: Bundle, ...systems: ReturnType<typeof mine>[]) => findExisting({ ...defaultConfig(), systems }, b);
+  for (const type of ["smartnet", "nxdn"]) assert.equal(is(b(type, { sysId: 0x2d1b, site: 2 }, [855e6]), mine(type, { sysId: 0x2d1b, site: 1 })), 0, type);
+  assert.equal(is(b("tetra", { mcc: 310, network: 42, site: 2 }, [855e6]), mine("tetra", { mcc: 310, network: 42, site: 1 })), 0);
+  assert.equal(is(bundle(), mine("p25", {}, 855_460_000)), 0, "typed a little off");
+  assert.equal(is(bundle(), mine("p25", { wacn: 1, sysId: 2 }, 855_462_500)), -1, "another system's, on the same frequency");
+  const full = (site: number) => ({ wacn: 0xbee00, sysId: 0x445, rfss: 1, site });
+  assert.equal(is(b("p25", full(4), [851e6]), mine("p25", full(3)), mine("p25", full(4), 861e6, "b")), 1, "one network set up as two systems: the one with the site");
+  // Yours says who it is only on the air.
+  const c = { ...defaultConfig(), systems: [mine("p25", {})] };
+  c.systems[0].sites[0].id = 7;
+  connected(c);
+  assert.equal(findExisting(c, bundle()), -1);
+  transport.onMessage({ type: "status", status: { systems: [{ sites: [{ siteId: 7, identity: full(3), mismatch: null, adjacent: [] }] }], recording: 0 }, sources: [], load: 0, calls: [] } as never);
+  assert.equal(findExisting(c, bundle()), 0);
+  transport.onMessage({ type: "status", status: { systems: [], recording: 0 }, sources: [], load: 0, calls: [] } as never);
+  // And the channel it was told by isn't added again beside it.
+  connected({ ...defaultConfig(), systems: [mine("p25", {}, 855_460_000)] });
+  updateSystem(bundle(), 0, [0], {});
+  assert.deepEqual(snapshot().config!.systems[0].sites.map((x) => x.controlChannelsHz), [[855_460_000, 857_987_500]]);
+  await sent300();
+});
+
 test("a short name none has", () => {
   const c = defaultConfig();
   c.systems = [normalizeSystem({ shortName: "dc-fire-and-ems", type: "p25" }), normalizeSystem({ shortName: "dc-fire-and-ems2", type: "p25" })];

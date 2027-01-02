@@ -18,8 +18,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use trunk_app::files;
 
-use super::archive::FRAMES_EXT;
-use super::host::with_ext;
+use super::archive::{places, FRAMES_EXT};
 
 /// Lines of files settled since, before the list is written afresh without them.
 const SPENT: usize = 1000;
@@ -46,11 +45,6 @@ struct State {
 
 #[derive(Default)]
 pub struct FramesLog(Mutex<State>);
-
-/// Where the frames file of the call at `base` (and `spooled`) may be.
-fn places(base: &Path, spooled: Option<&PathBuf>) -> Vec<PathBuf> {
-    [Some(base), spooled.map(PathBuf::as_path)].into_iter().flatten().map(|b| with_ext(b, FRAMES_EXT)).collect()
-}
 
 impl State {
     fn add(&mut self, l: &Line) {
@@ -108,7 +102,7 @@ impl FramesLog {
     pub fn settled(&self, base: &Path, kept: bool) {
         let mut st = self.0.lock().unwrap();
         let Some(spooled) = st.open.get(base) else { return };
-        if kept || !places(base, spooled.as_ref()).iter().any(|p| p.exists()) {
+        if kept || !places(base, spooled.as_deref(), FRAMES_EXT).any(|p| p.exists()) {
             st.open.remove(base);
             st.add(&Line { base: base.to_path_buf(), spooled: None, settled: true });
         }
@@ -127,7 +121,7 @@ impl FramesLog {
             if owned.contains(base) {
                 return true;
             }
-            let there: Vec<PathBuf> = places(base, spooled.as_ref()).into_iter().filter(|p| p.exists()).collect();
+            let there: Vec<PathBuf> = places(base, spooled.as_deref(), FRAMES_EXT).filter(|p| p.exists()).collect();
             let failed = there.iter().filter_map(|p| files::remove_file(p).err()).inspect(|e| log::warn!("Couldn't delete a call's frames file, left when the recorder last ended: {e}")).count();
             deleted += there.len() - failed;
             failed > 0

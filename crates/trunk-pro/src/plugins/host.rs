@@ -93,11 +93,9 @@ const QUEUE: usize = 1024;
 /// What this recorder is called (`hello.host.recorder`), as last said by [`set_recorder_name`].
 static RECORDER: RwLock<String> = RwLock::new(String::new());
 
-/// Says what plugins started from now on are told this recorder is called: its name in the
-/// config (`server.name`), else this computer's, as the tab title and the network listing have it.
+/// Says what plugins started from now on are told this recorder is called.
 pub fn set_recorder_name(server: &trunk_app::config::Server) {
-    let name = if server.name.trim().is_empty() { crate::platform::computer_name() } else { server.name.trim().to_string() };
-    *RECORDER.write().unwrap() = name;
+    *RECORDER.write().unwrap() = crate::platform::recorder_name(server);
 }
 
 /// A call's start or end, by its id. A plugin keeps track of what's going by
@@ -1699,7 +1697,7 @@ mod tests {
         call("dcfd/held", 5);
         call("dcfd/now", 6);
         let frame = trunk_core::trunk::frames::VoiceFrame { codec: trunk_recorder_plugin::Codec::Imbe, bits: vec![0; 88], e0: 0, errs: 0, erased: false, kind: trunk_recorder_plugin::FrameKind::Voice, tone: None, lost: None, air: None };
-        let audio = LiveAudio { call_id: 1, system: 0, talkgroup: 5, unit: 0, samples: vec![0.0; 160], frames: vec![frame], decrypted: false };
+        let audio = LiveAudio { call_id: 1, system: 0, talkgroup: 5, unit_to_unit: false, unit: 0, samples: vec![0.0; 160], frames: vec![frame], decrypted: false };
         host.live(SystemId(1), "dcfd", &audio, trunk_app::session::voice_chunk(1, "dcfd", "", &audio).as_ref());
         let got = dir.join("data/got.jsonl");
         let lines = || std::fs::read_to_string(&got).unwrap_or_default();
